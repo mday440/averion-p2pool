@@ -1,0 +1,93 @@
+# Averion P2Pool
+
+Run **one** P2Pool node on your main computer and point **all of your other
+computers** at it, with one dashboard to start, stop and watch every machine.
+
+- **Self-custodial:** P2Pool pays your own wallet directly. Averion P2Pool never holds coins and takes no fee.
+- **Decentralized:** mines on [P2Pool](https://github.com/SChernykh/p2pool) instead of a centralized pool.
+- **Verified downloads:** fetches the official Monero, P2Pool and XMRig releases and checks each against its publisher's SHA-256 checksum before running it.
+- **Free and open source:** MIT licensed.
+
+> Status: early development (Milestone 1). Tested end to end with stand-in
+> programs; not yet tested against the real network. Use at your own risk.
+
+## How it works
+
+```
+  Worker (laptop) ──┐
+  Worker (Mac mini) ─┼──► Host: P2Pool stratum :3333 ──► P2Pool network ──► your wallet
+  Worker (desktop) ──┘        Fleet API :18991 (check-ins, pause/resume)
+                              Dashboard 127.0.0.1:18990 (this computer only)
+```
+
+- **Host** runs `monerod` (or uses a node you already run), P2Pool (mini, nano
+  or main sidechain) and optionally XMRig on the same computer.
+- **Workers** run XMRig pointed at the host's P2Pool and check in every 15
+  seconds with their hashrate. The host can pause or resume each one.
+- Workers prove they belong to your fleet with a **fleet token** shown on the
+  host dashboard.
+
+## Quick start
+
+1. On your main computer, install and choose **Host**. The dashboard opens in your browser.
+2. Paste your Monero **primary** address (starts with `4`), pick a sidechain, and click **Start mining**.
+   The first run downloads the node and syncs the blockchain, which can take a day or more.
+3. On each other computer, install and choose **Worker**, then enter the host's address,
+   fleet port and fleet token from the host's **Add a machine** box.
+
+Workers on other networks should connect through a VPN such as Tailscale or
+WireGuard. Don't forward these ports on your router.
+
+### Command line
+
+```
+averion-p2pool host   [--autostart] [--no-browser]
+averion-p2pool worker [--no-browser]
+averion-p2pool version
+```
+
+Settings, logs and downloaded tools live in your user config folder
+(`%AppData%\AverionP2Pool` on Windows, `~/Library/Application Support/AverionP2Pool`
+on macOS, `~/.config/AverionP2Pool` on Linux), or in `$AVERION_P2POOL_HOME` if set.
+
+## Ports
+
+| Port | Where | What |
+|---|---|---|
+| 18990 | host, 127.0.0.1 only | dashboard |
+| 18991 | host, LAN/VPN | worker check-ins (needs fleet token) |
+| 3333 | host, LAN/VPN | P2Pool stratum (workers mine here) |
+| 18992 | worker, 127.0.0.1 only | worker status page |
+
+## Antivirus and code signing
+
+Windows Defender and other antivirus tools often flag XMRig as a "potentially
+unwanted application" because malware sometimes bundles it. If XMRig is
+quarantined, add an exclusion for the Averion P2Pool tools folder.
+
+Release builds are not code-signed yet. Windows **Smart App Control** blocks
+unsigned programs, so it will block Averion P2Pool until signing is in place
+(planned through a free open-source signing program).
+
+## Building
+
+Requires Go 1.22+. No other dependencies.
+
+```
+go test ./...
+go build -o averion-p2pool ./cmd/averion-p2pool
+```
+
+Releases are built by GitHub Actions (`.github/workflows/release.yml`),
+including the Windows installer (`installer/averion-p2pool.iss`, Inno Setup).
+
+## Roadmap
+
+- **Milestone 1:** host app, dashboard, fleet check-ins, Windows installer *(in progress)*
+- **Milestone 2:** Windows tray icon and macOS menu bar worker apps
+- **Milestone 3:** docs, testing on real hardware, 1.0 release
+
+## License
+
+MIT. See [LICENSE](LICENSE). Monero, P2Pool and XMRig keep their own licenses;
+see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

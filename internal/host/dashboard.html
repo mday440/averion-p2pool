@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Averion P2Pool</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #262b35; --text: #e6e8ec; --muted: #8b93a3;
+    --accent: #f26822; --ok: #3fb950; --warn: #d29922; --bad: #f85149;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 14px 24px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 2; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 650; letter-spacing: .2px; }
+  header h1 span { color: var(--accent); }
+  .pill { padding: 3px 10px; border-radius: 99px; font-size: 12px; font-weight: 600; background: var(--line); color: var(--muted); }
+  .pill.running { background: rgba(63,185,80,.15); color: var(--ok); }
+  .pill.installing { background: rgba(210,153,34,.15); color: var(--warn); }
+  .pill.error { background: rgba(248,81,73,.15); color: var(--bad); }
+  .grow { flex: 1; }
+  .big { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  main { max-width: 1180px; margin: 0 auto; padding: 20px 24px 60px; display: grid; gap: 16px; grid-template-columns: repeat(12, 1fr); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; grid-column: span 12; min-width: 0; }
+  .half { grid-column: span 6; } .third { grid-column: span 4; }
+  @media (max-width: 900px) { .half, .third { grid-column: span 12; } }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  input, select { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font: inherit; }
+  input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .check { display: flex; align-items: center; gap: 8px; margin-top: 12px; color: var(--text); font-size: 13px; }
+  .check input { width: auto; }
+  button { background: var(--line); color: var(--text); border: 0; border-radius: 6px; padding: 8px 14px; font: inherit; font-weight: 600; cursor: pointer; }
+  button:hover { filter: brightness(1.2); }
+  button.primary { background: var(--accent); color: #fff; }
+  button.small { padding: 4px 10px; font-size: 12px; }
+  button:disabled { opacity: .5; cursor: default; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+  .stat { background: var(--bg); border-radius: 8px; padding: 10px 12px; }
+  .stat b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
+  .stat small { color: var(--muted); font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  td.num, th.num { text-align: right; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--muted); }
+  .dot.on { background: var(--ok); } .dot.off { background: var(--bad); } .dot.wait { background: var(--warn); }
+  .muted { color: var(--muted); }
+  .msg { margin-top: 10px; font-size: 13px; min-height: 18px; }
+  .msg.err { color: var(--bad); } .msg.good { color: var(--ok); }
+  code, pre { font-family: ui-monospace, "Cascadia Mono", Menlo, monospace; font-size: 12px; }
+  pre { background: #0a0c10; border-radius: 8px; padding: 10px 12px; height: 260px; overflow: auto; margin: 0; white-space: pre-wrap; word-break: break-all; color: #c9d1d9; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+  .tabs button.active { background: var(--accent); color: #fff; }
+  .copy { display: flex; gap: 8px; align-items: center; }
+  .copy code { flex: 1; background: var(--bg); padding: 8px 10px; border-radius: 6px; overflow-x: auto; white-space: nowrap; }
+  .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 6px; }
+  .bar i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .4s; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Averion <span>P2Pool</span></h1>
+  <span id="phase" class="pill">idle</span>
+  <div class="grow"></div>
+  <div style="text-align:right">
+    <div class="muted" style="font-size:12px">Fleet hashrate</div>
+    <div class="big" id="fleetHr">0 H/s</div>
+  </div>
+  <button id="startBtn" class="primary">Start mining</button>
+  <button id="stopBtn" class="hidden">Stop</button>
+</header>
+
+<main>
+  <section id="errorBox" class="hidden" style="border-color:var(--bad)">
+    <h2 style="color:var(--bad)">Something went wrong</h2>
+    <div id="errorText"></div>
+  </section>
+
+  <section class="half">
+    <h2>Setup</h2>
+    <label for="wallet">Your Monero wallet address (primary address, starts with 4)</label>
+    <input id="wallet" spellcheck="false" autocomplete="off" placeholder="4...">
+    <div class="row">
+      <div>
+        <label for="sidechain">P2Pool sidechain</label>
+        <select id="sidechain">
+          <option value="mini">Mini (recommended for home miners)</option>
+          <option value="nano">Nano (very small hashrate)</option>
+          <option value="main">Main (large hashrate)</option>
+        </select>
+      </div>
+      <div>
+        <label for="nodeMode">Monero node</label>
+        <select id="nodeMode">
+          <option value="local">Run a node on this computer</option>
+          <option value="remote">Use a node I already run</option>
+        </select>
+      </div>
+    </div>
+    <div id="remoteFields" class="row hidden">
+      <div><label for="remoteHost">Node address</label><input id="remoteHost" placeholder="192.168.1.20"></div>
+      <div class="row">
+        <div><label for="remoteRPC">RPC port</label><input id="remoteRPC" type="number"></div>
+        <div><label for="remoteZMQ">ZMQ port</label><input id="remoteZMQ" type="number"></div>
+      </div>
+    </div>
+    <label class="check" id="pruneRow"><input type="checkbox" id="prune"> Pruned node (about 95 GB instead of 230+ GB)</label>
+    <label class="check"><input type="checkbox" id="mineOnHost"> Also mine on this computer</label>
+    <div class="row">
+      <div><label for="hostThreads">CPU threads on this computer (0 = automatic)</label><input id="hostThreads" type="number" min="0"></div>
+      <div><label for="stratumPort">Stratum port (workers connect here)</label><input id="stratumPort" type="number"></div>
+    </div>
+    <div style="margin-top:14px"><button id="saveBtn">Save settings</button></div>
+    <div id="saveMsg" class="msg"></div>
+  </section>
+
+  <section class="half">
+    <h2>Status</h2>
+    <div class="stats">
+      <div class="stat"><small>Monero node</small><b id="nodeState">—</b><div class="bar"><i id="syncBar"></i></div><small id="nodeDetail"></small></div>
+      <div class="stat"><small>P2Pool</small><b id="poolState">—</b><small id="poolDetail"></small></div>
+      <div class="stat"><small>Shares found</small><b id="shares">—</b><small id="effort"></small></div>
+      <div class="stat"><small>Pool hashrate (15m)</small><b id="poolHr">—</b><small id="poolConns"></small></div>
+    </div>
+    <p class="muted" style="font-size:12px;margin:14px 0 0">
+      Payouts go from P2Pool straight to your wallet when the pool finds a Monero block.
+      This app never holds your coins and takes no fee.
+    </p>
+  </section>
+
+  <section>
+    <h2>Machines</h2>
+    <table>
+      <thead><tr><th>Machine</th><th>System</th><th>Address</th><th class="num">Hashrate</th><th class="num">Shares</th><th>Last seen</th><th></th></tr></thead>
+      <tbody id="workers"></tbody>
+    </table>
+    <p id="noWorkers" class="muted">No other machines yet. Use "Add a machine" below.</p>
+  </section>
+
+  <section class="half">
+    <h2>Add a machine</h2>
+    <p class="muted" style="margin-top:0">Install Averion P2Pool on the other computer, choose <b>Worker</b>, and enter:</p>
+    <label>This computer's address (pick the one the worker can reach; 100.x is Tailscale)</label>
+    <div id="addrs" class="muted">—</div>
+    <label>Fleet port</label>
+    <div class="copy"><code id="fleetPort">—</code></div>
+    <label>Fleet token (keep it private)</label>
+    <div class="copy"><code id="fleetToken">—</code><button class="small" id="copyTok">Copy</button><button class="small" id="rotateTok">New token</button></div>
+    <p class="muted" style="font-size:12px">
+      Workers on other networks: connect them with a VPN such as Tailscale or WireGuard. Don't forward these ports on your router.
+      Windows may ask to allow Averion P2Pool and P2Pool through the firewall on private networks; allow it so workers can connect.
+    </p>
+  </section>
+
+  <section class="half">
+    <h2>This computer</h2>
+    <div class="stats">
+      <div class="stat"><small>Hashrate</small><b id="hostHr">—</b></div>
+      <div class="stat"><small>CPU</small><b id="hostCpu" style="font-size:13px">—</b></div>
+      <div class="stat"><small>Shares accepted</small><b id="hostShares">—</b></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Logs</h2>
+    <div class="tabs" id="logTabs">
+      <button data-log="events" class="active">Averion</button>
+      <button data-log="monerod">Node</button>
+      <button data-log="p2pool">P2Pool</button>
+      <button data-log="xmrig">XMRig</button>
+    </div>
+    <pre id="log"></pre>
+  </section>
+
+  <p class="muted" style="grid-column:span 12;font-size:12px;text-align:center">
+    Averion P2Pool <span id="ver"></span> · MIT licensed · runs the official
+    <a style="color:var(--muted)" href="https://github.com/SChernykh/p2pool">P2Pool</a>,
+    <a style="color:var(--muted)" href="https://github.com/xmrig/xmrig">XMRig</a> and
+    <a style="color:var(--muted)" href="https://www.getmonero.org">Monero</a> releases, checked against their published checksums.
+  </p>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let state = null, logTab = 'events', formLoaded = false, autoScroll = true;
+
+function hr(h) {
+  if (!h) return '0 H/s';
+  if (h >= 1e6) return (h / 1e6).toFixed(2) + ' MH/s';
+  if (h >= 1e3) return (h / 1e3).toFixed(2) + ' kH/s';
+  return h.toFixed(0) + ' H/s';
+}
+function ago(t) {
+  const s = Math.max(0, (Date.now() - new Date(t)) / 1000);
+  if (s < 60) return Math.round(s) + 's ago';
+  if (s < 3600) return Math.round(s / 60) + 'm ago';
+  return Math.round(s / 3600) + 'h ago';
+}
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+async function api(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Averion': '1' }, body: JSON.stringify(body || {}) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+function loadForm(s) {
+  $('wallet').value = s.wallet || '';
+  $('sidechain').value = s.sidechain;
+  $('nodeMode').value = s.node_mode;
+  $('remoteHost').value = s.remote_host || '';
+  $('remoteRPC').value = s.remote_rpc;
+  $('remoteZMQ').value = s.remote_zmq;
+  $('prune').checked = s.prune;
+  $('mineOnHost').checked = s.mine_on_host;
+  $('hostThreads').value = s.host_threads;
+  $('stratumPort').value = s.stratum_port;
+  syncNodeMode();
+}
+function readForm() {
+  return {
+    wallet: $('wallet').value.trim(), sidechain: $('sidechain').value, node_mode: $('nodeMode').value,
+    remote_host: $('remoteHost').value.trim(), remote_rpc: +$('remoteRPC').value, remote_zmq: +$('remoteZMQ').value,
+    prune: $('prune').checked, mine_on_host: $('mineOnHost').checked,
+    host_threads: +$('hostThreads').value || 0, stratum_port: +$('stratumPort').value || 3333,
+  };
+}
+function syncNodeMode() {
+  const remote = $('nodeMode').value === 'remote';
+  $('remoteFields').classList.toggle('hidden', !remote);
+  $('pruneRow').classList.toggle('hidden', remote);
+}
+$('nodeMode').onchange = syncNodeMode;
+
+function msg(el, text, kind) { el.textContent = text; el.className = 'msg ' + (kind || ''); }
+
+$('saveBtn').onclick = async () => {
+  try { await api('/api/settings', readForm()); msg($('saveMsg'), 'Saved. Restart mining for changes to take effect.', 'good'); }
+  catch (e) { msg($('saveMsg'), e.message, 'err'); }
+};
+$('startBtn').onclick = async () => {
+  try { await api('/api/settings', readForm()); await api('/api/start'); msg($('saveMsg'), '', ''); }
+  catch (e) { msg($('saveMsg'), e.message, 'err'); }
+  refresh();
+};
+$('stopBtn').onclick = async () => { $('stopBtn').disabled = true; await api('/api/stop').catch(() => {}); setTimeout(refresh, 800); };
+$('copyTok').onclick = () => navigator.clipboard.writeText($('fleetToken').textContent);
+$('rotateTok').onclick = async () => {
+  if (!confirm('Make a new fleet token? Every worker will need the new token.')) return;
+  await api('/api/rotate-token'); loadFleet();
+};
+$('logTabs').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  logTab = b.dataset.log; autoScroll = true;
+  [...$('logTabs').children].forEach(x => x.classList.toggle('active', x === b));
+  renderLog();
+};
+$('log').onscroll = () => { const l = $('log'); autoScroll = l.scrollTop + l.clientHeight >= l.scrollHeight - 20; };
+
+async function workerAction(id, action) {
+  if (action === 'forget' && !confirm('Remove this machine from the list? It will reappear if it checks in again.')) return;
+  await api('/api/worker', { ID: id, Action: action }).catch(e => alert(e.message));
+  refresh();
+}
+$('workers').onclick = e => {
+  const b = e.target.closest('button[data-act]');
+  if (b) workerAction(b.dataset.id, b.dataset.act);
+};
+
+function renderLog() {
+  if (!state) return;
+  let lines = state.events;
+  if (logTab !== 'events') lines = (state.services.find(s => s.name === logTab) || {}).log || [];
+  const l = $('log');
+  l.textContent = lines.join('\n') || '(nothing yet)';
+  if (autoScroll) l.scrollTop = l.scrollHeight;
+}
+
+function render(s) {
+  state = s;
+  if (!formLoaded) { loadForm(s.settings); formLoaded = true; }
+  $('ver').textContent = s.version;
+  const p = $('phase');
+  p.textContent = { idle: 'Stopped', installing: 'Starting…', running: 'Mining', error: 'Error' }[s.phase] || s.phase;
+  p.className = 'pill ' + s.phase;
+  const active = s.phase === 'running' || s.phase === 'installing';
+  $('startBtn').classList.toggle('hidden', active);
+  $('stopBtn').classList.toggle('hidden', !active);
+  $('stopBtn').disabled = false;
+  $('errorBox').classList.toggle('hidden', !s.error);
+  $('errorText').textContent = s.error || '';
+  $('fleetHr').textContent = hr(s.fleet_hashrate);
+
+  const svc = Object.fromEntries(s.services.map(x => [x.name, x]));
+  const n = s.node;
+  if (s.settings.node_mode === 'remote') {
+    $('nodeState').textContent = n.ok ? (n.synchronized ? 'Connected' : 'Syncing') : (active ? 'Unreachable' : '—');
+  } else {
+    $('nodeState').textContent = !active ? 'Stopped' : !n.ok ? 'Starting' : n.synchronized ? 'Synced' : 'Syncing';
+  }
+  const pct = n.ok && n.target_height ? Math.min(100, n.height / n.target_height * 100) : (n.synchronized ? 100 : 0);
+  $('syncBar').style.width = pct + '%';
+  $('nodeDetail').textContent = n.ok ? `Block ${n.height.toLocaleString()}` + (n.synchronized ? '' : ` of ${(n.target_height || 0).toLocaleString()} (${pct.toFixed(1)}%)`) : '';
+  $('poolState').textContent = svc.p2pool.state[0].toUpperCase() + svc.p2pool.state.slice(1);
+  $('poolDetail').textContent = s.settings.sidechain + ' sidechain' + (svc.p2pool.restarts ? ` · ${svc.p2pool.restarts} restarts` : '');
+  const pool = s.pool || {};
+  $('shares').textContent = pool.shares_found ?? '—';
+  $('effort').textContent = pool.current_effort != null ? `Current effort ${(+pool.current_effort).toFixed(1)}%` : '';
+  $('poolHr').textContent = pool.hashrate_15m != null ? hr(pool.hashrate_15m) : '—';
+  $('poolConns').textContent = pool.connections != null ? `${pool.connections} miner connections` : '';
+
+  const rig = s.host_rig;
+  $('hostHr').textContent = rig ? hr(rig.hashrate) : (s.settings.mine_on_host ? '—' : 'Off');
+  $('hostCpu').textContent = rig ? `${rig.cpu} (${rig.threads} threads)` : '—';
+  $('hostShares').textContent = rig ? `${rig.shares_good} / ${rig.shares_total}` : '—';
+
+  const ws = s.workers || [];
+  $('noWorkers').classList.toggle('hidden', ws.length > 0);
+  $('workers').innerHTML = ws.map(w => {
+    const fresh = (Date.now() - new Date(w.last_seen)) / 1000 < 90;
+    const dot = !fresh ? 'off' : w.paused ? 'wait' : w.mining ? 'on' : 'wait';
+    const status = !fresh ? 'Offline' : w.paused ? 'Paused' : w.mining ? 'Mining' : 'Waiting';
+    return `<tr>
+      <td><span class="dot ${dot}"></span>${esc(w.name)} <span class="muted">· ${status}</span></td>
+      <td>${esc(w.os)}</td><td class="muted">${esc(w.addr)}</td>
+      <td class="num">${hr(w.stats.hashrate)}</td>
+      <td class="num">${w.stats.shares_good} / ${w.stats.shares_total}</td>
+      <td class="muted">${ago(w.last_seen)}</td>
+      <td class="num">
+        <button class="small" data-id="${esc(w.id)}" data-act="${w.paused ? 'resume' : 'pause'}">${w.paused ? 'Resume' : 'Pause'}</button>
+        <button class="small" data-id="${esc(w.id)}" data-act="forget">Remove</button>
+      </td></tr>`;
+  }).join('');
+  renderLog();
+}
+
+async function loadFleet() {
+  const f = await (await fetch('/api/fleet-info')).json();
+  $('fleetToken').textContent = f.token;
+  $('fleetPort').textContent = f.port;
+  $('addrs').innerHTML = (f.addresses || []).map(a => `<code>${esc(a)}</code>`).join(' &nbsp; ') || 'No network address found';
+}
+
+async function refresh() {
+  try { render(await (await fetch('/api/state?log=200')).json()); } catch (e) {}
+}
+loadFleet();
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Averion P2Pool Worker</title>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --line:#262b35; --text:#e6e8ec; --muted:#8b93a3; --accent:#f26822; --ok:#3fb950; --warn:#d29922; --bad:#f85149; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 24px; display: grid; gap: 16px; }
+  h1 { font-size: 18px; margin: 0; } h1 span { color: var(--accent); }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px 18px; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.6px; color:var(--muted); margin:0 0 10px; }
+  label { display:block; font-size:12px; color:var(--muted); margin:10px 0 4px; }
+  input { width:100%; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:8px 10px; font:inherit; }
+  .row { display:grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  button { background:var(--line); color:var(--text); border:0; border-radius:6px; padding:8px 14px; font:inherit; font-weight:600; cursor:pointer; }
+  button.primary { background: var(--accent); color:#fff; }
+  .big { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .muted { color: var(--muted); }
+  .status { display:flex; align-items:center; gap:14px; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--muted); }
+  .dot.on { background:var(--ok); } .dot.wait { background:var(--warn); } .dot.off { background:var(--bad); }
+  .msg { min-height: 18px; margin-top: 8px; font-size: 13px; } .err { color: var(--bad); } .good { color: var(--ok); }
+  pre { background:#0a0c10; border-radius:8px; padding:10px; height:200px; overflow:auto; margin:0; font:12px ui-monospace,Menlo,monospace; white-space:pre-wrap; word-break:break-all; color:#c9d1d9; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Averion <span>P2Pool</span> · Worker</h1>
+  <section>
+    <div class="status">
+      <div class="dot" id="dot"></div>
+      <div style="flex:1"><b id="state">—</b><div class="muted" id="detail"></div></div>
+      <div class="big" id="hr">0 H/s</div>
+    </div>
+    <div style="margin-top:12px"><button id="pauseBtn">Pause on this computer</button></div>
+  </section>
+  <section>
+    <h2>Connect to your host</h2>
+    <p class="muted" style="margin-top:0">Copy these from the "Add a machine" box on the host's dashboard.</p>
+    <label for="name">Name for this computer</label><input id="name">
+    <div class="row">
+      <div><label for="hostAddr">Host address</label><input id="hostAddr" placeholder="192.168.1.10 or 100.x.y.z" spellcheck="false"></div>
+      <div><label for="fleetPort">Fleet port</label><input id="fleetPort" type="number"></div>
+    </div>
+    <label for="token">Fleet token</label><input id="token" spellcheck="false" autocomplete="off">
+    <label for="threads">CPU threads (0 = automatic)</label><input id="threads" type="number" min="0">
+    <div style="margin-top:14px"><button class="primary" id="save">Save and connect</button></div>
+    <div class="msg" id="msg"></div>
+  </section>
+  <section><h2>XMRig log</h2><pre id="log"></pre></section>
+  <p class="muted" style="font-size:12px;text-align:center">Averion P2Pool <span id="ver"></span> · MIT licensed</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let paused = false;
+function hr(h) { if (!h) return '0 H/s'; if (h >= 1e3) return (h/1e3).toFixed(2)+' kH/s'; return h.toFixed(0)+' H/s'; }
+async function post(path, body) {
+  const r = await fetch(path, { method:'POST', headers:{'Content-Type':'application/json','X-Averion':'1'}, body: JSON.stringify(body||{}) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+async function loadSettings() {
+  const s = await (await fetch('/api/settings')).json();
+  $('name').value = s.name || ''; $('hostAddr').value = s.host_addr || '';
+  $('fleetPort').value = s.fleet_port || 18991; $('token').value = s.fleet_token || '';
+  $('threads').value = s.threads || 0;
+}
+$('save').onclick = async () => {
+  const m = $('msg');
+  try {
+    await post('/api/settings', { name: $('name').value, host_addr: $('hostAddr').value, fleet_port: +$('fleetPort').value,
+      fleet_token: $('token').value, threads: +$('threads').value || 0 });
+    m.textContent = 'Saved. Connecting…'; m.className = 'msg good';
+    loadSettings();
+  } catch (e) { m.textContent = e.message; m.className = 'msg err'; }
+};
+$('pauseBtn').onclick = async () => { await post(paused ? '/api/resume' : '/api/pause'); refresh(); };
+async function refresh() {
+  const s = await (await fetch('/api/status')).json().catch(() => null);
+  if (!s) return;
+  paused = s.paused;
+  $('ver').textContent = s.version;
+  $('pauseBtn').textContent = paused ? 'Resume mining' : 'Pause on this computer';
+  let state, dot, detail = '';
+  if (s.error) { state = 'Needs attention'; dot = 'off'; detail = s.error; }
+  else if (paused) { state = 'Paused'; dot = 'wait'; detail = 'Paused on this computer'; }
+  else if (!s.host_ok) { state = 'Not connected'; dot = 'off'; detail = s.message || 'Enter your host details below'; }
+  else if (s.mining) { state = 'Mining'; dot = 'on'; detail = `Into ${s.host} · shares ${s.stats.shares_good}/${s.stats.shares_total}`; }
+  else { state = 'Waiting'; dot = 'wait'; detail = s.message || 'Waiting for the host'; }
+  $('state').textContent = state; $('detail').textContent = detail; $('dot').className = 'dot ' + dot;
+  $('hr').textContent = hr(s.stats.hashrate);
+  const l = $('log'); const end = l.scrollTop + l.clientHeight >= l.scrollHeight - 20;
+  l.textContent = (s.log || []).join('\n') || '(XMRig not running)';
+  if (end) l.scrollTop = l.scrollHeight;
+}
+loadSettings(); refresh(); setInterval(refresh, 3000);
+</script>
+</body>
+</html>

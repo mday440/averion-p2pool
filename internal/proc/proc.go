@@ -1,0 +1,219 @@
+// Package proc runs and supervises an external program: start, stop, restart
+// after a crash, and keep its recent output for the dashboard.
+package proc
+
+import (
+	"bufio"
+	"io"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+)
+
+type State string
+
+const (
+	Stopped  State = "stopped"
+	Starting State = "starting"
+	Running  State = "running"
+	Crashed  State = "crashed"
+)
+
+// Proc supervises one program. Safe for concurrent use.
+type Proc struct {
+	Name string
+	// StopTimeout is how long Stop waits before killing (default 15s).
+	StopTimeout time.Duration
+
+	mu       sync.Mutex
+	path     string
+	args     []string
+	dir      string
+	cmd      *exec.Cmd
+	state    State
+	want     bool // should be running
+	lines    []string
+	restarts int
+	started  time.Time
+	done     chan struct{}
+	gen      int
+}
+
+const maxLines = 300
+
+func New(name string) *Proc { return &Proc{Name: name, state: Stopped} }
+
+// Start runs path with args (in dir). It is restarted automatically if it exits
+// unexpectedly, with a growing delay, until Stop is called.
+func (p *Proc) Start(path string, args []string, dir string) {
+	p.mu.Lock()
+	p.path, p.args, p.dir = path, args, dir
+	already := p.want
+	p.want = true
+	p.restarts = 0
+	if !already {
+		p.gen++
+	}
+	gen := p.gen
+	p.mu.Unlock()
+	if !already {
+		go p.loop(gen)
+	}
+}
+
+// Running reports whether the program should be running.
+func (p *Proc) Wanted() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.want
+}
+
+// Stop ends the program and waits up to StopTimeout for it to exit.
+func (p *Proc) Stop() {
+	p.mu.Lock()
+	p.want = false
+	cmd, done := p.cmd, p.done
+	p.mu.Unlock()
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	interrupt(cmd)
+	t := p.StopTimeout
+	if t == 0 {
+		t = 15 * time.Second
+	}
+	select {
+	case <-done:
+	case <-time.After(t):
+		cmd.Process.Kill()
+		<-done
+	}
+}
+
+func (p *Proc) loop(gen int) {
+	delay := 2 * time.Second
+	for {
+		p.mu.Lock()
+		if !p.want || p.gen != gen {
+			if p.gen == gen {
+				p.state = Stopped
+			}
+			p.mu.Unlock()
+			return
+		}
+		cmd := exec.Command(p.path, p.args...)
+		cmd.Dir = p.dir
+		hideWindow(cmd)
+		pr, pw := io.Pipe()
+		cmd.Stdout, cmd.Stderr = pw, pw
+		p.state = Starting
+		p.mu.Unlock()
+
+		go p.capture(pr)
+		err := cmd.Start()
+		p.mu.Lock()
+		if err != nil {
+			p.addLocked("[averion] could not start: " + err.Error())
+			p.state = Crashed
+			p.mu.Unlock()
+			pw.Close()
+		} else {
+			p.cmd, p.done = cmd, make(chan struct{})
+			p.state, p.started = Running, time.Now()
+			p.addLocked("[averion] started " + p.Name)
+			done := p.done
+			p.mu.Unlock()
+			err = cmd.Wait()
+			pw.Close()
+			close(done)
+			p.mu.Lock()
+			p.cmd = nil
+			if !p.want {
+				p.state = Stopped
+				p.addLocked("[averion] stopped " + p.Name)
+				p.mu.Unlock()
+				return
+			}
+			msg := "exited"
+			if err != nil {
+				msg = err.Error()
+			}
+			p.addLocked("[averion] " + p.Name + " " + msg + "; restarting")
+			p.state = Crashed
+			if time.Since(p.started) > 5*time.Minute {
+				delay = 2 * time.Second
+			}
+			p.mu.Unlock()
+		}
+		p.mu.Lock()
+		p.restarts++
+		p.mu.Unlock()
+		time.Sleep(delay)
+		if delay < time.Minute {
+			delay *= 2
+		}
+	}
+}
+
+func (p *Proc) capture(r io.Reader) {
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	for sc.Scan() {
+		p.mu.Lock()
+		p.addLocked(stripANSI(sc.Text()))
+		p.mu.Unlock()
+	}
+}
+
+func (p *Proc) addLocked(s string) {
+	p.lines = append(p.lines, time.Now().Format("15:04:05 ")+s)
+	if len(p.lines) > maxLines {
+		p.lines = p.lines[len(p.lines)-maxLines:]
+	}
+}
+
+// Status is a snapshot for the dashboard.
+type Status struct {
+	Name     string   `json:"name"`
+	State    State    `json:"state"`
+	Uptime   int64    `json:"uptime_s"`
+	Restarts int      `json:"restarts"`
+	Log      []string `json:"log,omitempty"`
+}
+
+func (p *Proc) Status(withLog int) Status {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s := Status{Name: p.Name, State: p.state, Restarts: p.restarts}
+	if p.state == Running {
+		s.Uptime = int64(time.Since(p.started).Seconds())
+	}
+	if withLog > 0 {
+		n := len(p.lines)
+		if n > withLog {
+			n = withLog
+		}
+		s.Log = append([]string{}, p.lines[len(p.lines)-n:]...)
+	}
+	return s
+}
+
+func stripANSI(s string) string {
+	if !strings.Contains(s, "\x1b[") {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
+			j := i + 2
+			for j < len(s) && (s[j] < '@' || s[j] > '~') {
+				j++
+			}
+			i = j
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
