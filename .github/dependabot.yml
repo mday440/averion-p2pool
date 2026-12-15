@@ -1,0 +1,10 @@
+# Opens pull requests when the pinned build actions have updates, so pins
+# don't go stale. Review each one before merging.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+  - package-ecosystem: gomod
+    directory: /
+    schedule: { interval: weekly }

@@ -96,6 +96,8 @@ func TestEnsureFromGitHub(t *testing.T) {
 	}))
 	defer srv.Close()
 	GitHubAPI = srv.URL
+	AllowAnyHost = true
+	defer func() { AllowAnyHost = false }()
 	logf := func(string, ...any) {}
 
 	tamper = true
@@ -113,5 +115,39 @@ func TestEnsureFromGitHub(t *testing.T) {
 	}
 	if p2, _ := Ensure(dir, XMRig, logf); p2 != p {
 		t.Fatal("second Ensure should reuse the install")
+	}
+	if got := Installed(dir, XMRig); got != asset {
+		t.Fatalf("Installed = %q, want %q", got, asset)
+	}
+	if latest, err := Latest(XMRig); err != nil || latest != asset {
+		t.Fatalf("Latest = %q, %v", latest, err)
+	}
+	// A failed reinstall must leave the working copy in place.
+	tamper = true
+	if _, err := Install(dir, XMRig, logf); err == nil {
+		t.Fatal("tampered reinstall accepted")
+	}
+	if Find(dir, XMRig) != p {
+		t.Fatal("working copy was lost after a failed update")
+	}
+}
+
+func TestOfficialHostsOnly(t *testing.T) {
+	for _, u := range []string{"http://github.com/x", "https://evil.example/x", "https://github.com.evil.example/x"} {
+		if _, err := getText(u); err == nil || !strings.Contains(err.Error(), "not an official") {
+			t.Errorf("%s: %v", u, err)
+		}
+	}
+}
+
+func TestUnpackLimit(t *testing.T) {
+	old := MaxUnpacked
+	MaxUnpacked = 1000
+	defer func() { MaxUnpacked = old }()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "big.tar.gz")
+	os.WriteFile(p, tgz(t, map[string]string{"a": strings.Repeat("x", 600), "b": strings.Repeat("y", 600)}), 0o644)
+	if err := Extract(p, "big.tar.gz", filepath.Join(dir, "out")); err == nil {
+		t.Fatal("expected unpack limit error")
 	}
 }

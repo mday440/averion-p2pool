@@ -3,12 +3,12 @@ package worker
 import (
 	_ "embed"
 	"encoding/json"
-	"net"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/mday440/averion-p2pool/internal/config"
+	"github.com/mday440/averion-p2pool/internal/web"
 )
 
 //go:embed worker.html
@@ -26,8 +26,7 @@ func (a *Agent) Handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("X-Frame-Options", "DENY")
+		web.PageHeaders(w)
 		w.Write(page)
 	})
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
@@ -106,7 +105,7 @@ func (a *Agent) Handler() http.Handler {
 			writeJSON(w, a.Status())
 		}
 	})
-	return localOnly(mux)
+	return web.LocalOnly(mux)
 }
 
 func guard(w http.ResponseWriter, r *http.Request) bool {
@@ -127,18 +126,4 @@ func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	json.NewEncoder(w).Encode(v)
-}
-
-func localOnly(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host := r.Host
-		if h, _, err := net.SplitHostPort(host); err == nil {
-			host = h
-		}
-		if host != "127.0.0.1" && host != "localhost" && host != "::1" {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
 }

@@ -10,9 +10,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mday440/averion-p2pool/internal/config"
 	"github.com/mday440/averion-p2pool/internal/rules"
+	"github.com/mday440/averion-p2pool/internal/web"
 )
 
 //go:embed dashboard.html
@@ -29,9 +31,7 @@ func (h *Host) DashboardHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'")
-		w.Header().Set("X-Frame-Options", "DENY")
+		web.PageHeaders(w)
 		w.Write(dashboardHTML)
 	})
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
@@ -84,6 +84,7 @@ func (h *Host) DashboardHandler() http.Handler {
 		}
 		return ok(), nil
 	}))
+	mux.HandleFunc("/api/update-tools", post(func(*http.Request) (any, error) { return ok(), h.UpdateTools() }))
 	mux.HandleFunc("/api/pair-code", post(func(*http.Request) (any, error) {
 		code, exp := h.pair.New()
 		h.logf("pairing code created (valid until %s)", exp.Format("15:04"))
@@ -124,7 +125,7 @@ func (h *Host) DashboardHandler() http.Handler {
 	mux.HandleFunc("/api/rotate-token", post(func(*http.Request) (any, error) {
 		return ok(), h.store.Update(func(c *config.Config) { c.Host.FleetToken = config.NewToken() })
 	}))
-	return localOnly(mux)
+	return web.LocalOnly(mux)
 }
 
 // FleetHandler serves the worker check-in API (reachable from the LAN/VPN).
@@ -144,16 +145,16 @@ func (h *Host) FleetHandler() http.Handler {
 			return
 		}
 		if !h.pair.Check(in.Code) {
-			time.Sleep(time.Second) // slow down guessing
+			if !failGate.Fail(time.Second) { // slow down guessing
+				http.Error(w, "too many attempts; try again in a moment", http.StatusTooManyRequests)
+				return
+			}
 			http.Error(w, "that pairing code is wrong or has expired; make a new one on the host", http.StatusUnauthorized)
 			return
 		}
 		c := h.store.Get().Host
 		addr, _, _ := net.SplitHostPort(r.RemoteAddr)
-		name := in.Name
-		if len(name) > 64 {
-			name = name[:64]
-		}
+		name := clip(in.Name, 64)
 		h.logf("paired a new machine %q from %s", name, addr)
 		writeJSON(w, map[string]any{"fleet_token": c.FleetToken, "fleet_port": c.FleetPort, "stratum_port": c.StratumPort})
 	})
@@ -163,7 +164,10 @@ func (h *Host) FleetHandler() http.Handler {
 			return
 		}
 		if !tokenOK(r.Header.Get("X-Fleet-Token"), h.store.Get().Host.FleetToken) {
-			time.Sleep(500 * time.Millisecond) // slow down guessing
+			if !failGate.Fail(500 * time.Millisecond) { // slow down guessing
+				http.Error(w, "too many attempts; try again in a moment", http.StatusTooManyRequests)
+				return
+			}
 			http.Error(w, "wrong fleet token", http.StatusUnauthorized)
 			return
 		}
@@ -172,13 +176,25 @@ func (h *Host) FleetHandler() http.Handler {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		if len(req.Name) > 64 {
-			req.Name = req.Name[:64]
-		}
+		req.Name, req.OS, req.Version, req.Waiting = clip(req.Name, 64), clip(req.OS, 32), clip(req.Version, 32), clip(req.Waiting, 120)
 		addr, _, _ := net.SplitHostPort(r.RemoteAddr)
 		writeJSON(w, h.checkin(addr, req))
 	})
 	return mux
+}
+
+// failGate limits how many wrong guesses are being slowed down at once.
+var failGate = web.NewFailGate(8)
+
+// clip shortens s to at most n bytes without splitting a character.
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
@@ -201,20 +217,6 @@ func post(fn func(*http.Request) (any, error)) http.HandlerFunc {
 		}
 		writeJSON(w, out)
 	}
-}
-
-func localOnly(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host := r.Host
-		if h, _, err := net.SplitHostPort(host); err == nil {
-			host = h
-		}
-		if host != "127.0.0.1" && host != "localhost" && host != "::1" {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

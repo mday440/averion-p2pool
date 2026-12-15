@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -35,10 +36,18 @@ const (
 
 // Endpoints can be overridden (tests, mirrors).
 var (
-	GitHubAPI     = "https://api.github.com"
-	MoneroCLI     = "https://downloads.getmonero.org/cli"
-	MoneroHashes  = "https://www.getmonero.org/downloads/hashes.txt"
-	Client        = &http.Client{Timeout: 30 * time.Minute}
+	GitHubAPI    = "https://api.github.com"
+	MoneroCLI    = "https://downloads.getmonero.org/cli"
+	MoneroHashes = "https://www.getmonero.org/downloads/hashes.txt"
+	Client       = &http.Client{
+		Timeout: 30 * time.Minute,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("too many redirects")
+			}
+			return checkURL(req.URL)
+		},
+	}
 	ProgressEvery = 8 << 20
 )
 
@@ -51,9 +60,10 @@ func ExeName(t Tool) string {
 }
 
 // Find returns the path of an already-installed tool under dir, or "".
-func Find(dir string, t Tool) string {
+func Find(dir string, t Tool) string { return findIn(filepath.Join(dir, string(t)), t) }
+
+func findIn(root string, t Tool) string {
 	var found string
-	root := filepath.Join(dir, string(t))
 	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err == nil && !d.IsDir() && d.Name() == ExeName(t) {
 			found = p
@@ -69,18 +79,14 @@ func Ensure(dir string, t Tool, logf func(string, ...any)) (string, error) {
 	if p := Find(dir, t); p != "" {
 		return p, nil
 	}
-	var url, hashURL string
-	var err error
-	switch t {
-	case Monerod:
-		url, hashURL, err = moneroURLs()
-	case P2Pool:
-		url, hashURL, err = githubURLs("SChernykh/p2pool", p2poolAsset())
-	case XMRig:
-		url, hashURL, err = githubURLs("xmrig/xmrig", xmrigAsset())
-	default:
-		err = fmt.Errorf("unknown tool %q", t)
-	}
+	return Install(dir, t, logf)
+}
+
+// Install downloads the latest official release of t, verifies it, and
+// replaces any installed copy. The old copy stays in place until the new one
+// is fully unpacked, so a failure never leaves a half-installed program.
+func Install(dir string, t Tool, logf func(string, ...any)) (string, error) {
+	url, hashURL, err := urls(t)
 	if err != nil {
 		return "", fmt.Errorf("%s: finding download: %w", t, err)
 	}
@@ -109,20 +115,121 @@ func Ensure(dir string, t Tool, logf func(string, ...any)) (string, error) {
 	logf("%s: checksum OK (%s)", t, want)
 
 	dest := filepath.Join(dir, string(t))
-	_ = os.RemoveAll(dest)
-	if err := Extract(archive, finalName, dest); err != nil {
+	stage := dest + ".new"
+	os.RemoveAll(stage)
+	if err := Extract(archive, finalName, stage); err != nil {
+		os.RemoveAll(stage)
 		return "", fmt.Errorf("%s: unpacking: %w", t, err)
 	}
-	p := Find(dir, t)
-	if p == "" {
+	if findIn(stage, t) == "" {
+		os.RemoveAll(stage)
 		return "", fmt.Errorf("%s: %s not found in archive", t, ExeName(t))
 	}
+	if err := os.WriteFile(filepath.Join(stage, releaseFile), []byte(finalName), 0o644); err != nil {
+		os.RemoveAll(stage)
+		return "", err
+	}
+	old := dest + ".old"
+	os.RemoveAll(old)
+	if _, err := os.Stat(dest); err == nil {
+		if err := os.Rename(dest, old); err != nil {
+			os.RemoveAll(stage)
+			return "", fmt.Errorf("%s: replacing the old version (is it still running?): %w", t, err)
+		}
+	}
+	if err := os.Rename(stage, dest); err != nil {
+		os.Rename(old, dest) // put the old version back
+		return "", err
+	}
+	os.RemoveAll(old)
+	p := Find(dir, t)
 	if runtime.GOOS != "windows" {
 		_ = os.Chmod(p, 0o755)
 	}
-	logf("%s: installed at %s", t, p)
+	logf("%s: installed %s", t, finalName)
 	return p, nil
 }
+
+const releaseFile = ".averion-release"
+
+// Installed returns the release file name of the installed copy of t (for
+// example "p2pool-v4.9-windows-x64.zip"), or "" if unknown.
+func Installed(dir string, t Tool) string {
+	b, _ := os.ReadFile(filepath.Join(dir, string(t), releaseFile))
+	return strings.TrimSpace(string(b))
+}
+
+// Latest returns the file name of the newest official release of t for this
+// computer, without downloading it.
+func Latest(t Tool) (string, error) {
+	switch t {
+	case Monerod:
+		u, _, err := moneroURLs()
+		if err != nil {
+			return "", err
+		}
+		req, _ := http.NewRequest("HEAD", u, nil)
+		req.Header.Set("User-Agent", "averion-p2pool")
+		resp, err := Client.Do(req)
+		if err != nil {
+			return "", err
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			return "", fmt.Errorf("%s", resp.Status)
+		}
+		return path.Base(resp.Request.URL.Path), nil
+	default:
+		u, _, err := urls(t)
+		if err != nil {
+			return "", err
+		}
+		return path.Base(u), nil
+	}
+}
+
+func urls(t Tool) (string, string, error) {
+	switch t {
+	case Monerod:
+		return moneroURLs()
+	case P2Pool:
+		return githubURLs("SChernykh/p2pool", p2poolAsset())
+	case XMRig:
+		return githubURLs("xmrig/xmrig", xmrigAsset())
+	}
+	return "", "", fmt.Errorf("unknown tool %q", t)
+}
+
+// Limits that keep a broken or hostile download from filling the disk.
+var (
+	MaxDownload int64 = 512 << 20 // per archive
+	MaxUnpacked int64 = 2 << 30   // per archive, all files together
+)
+
+// officialHost reports whether downloads may come from host. Releases are
+// only fetched from the publishers' own sites (and GitHub's file storage).
+func officialHost(host string) bool {
+	switch strings.ToLower(host) {
+	case "api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
+		"downloads.getmonero.org", "dlsrc.getmonero.org", "www.getmonero.org", "getmonero.org":
+		return true
+	}
+	return false
+}
+
+// checkURL is used by the HTTP client on every request, redirects included.
+func checkURL(u *neturl.URL) error {
+	if AllowAnyHost {
+		return nil
+	}
+	if u.Scheme != "https" || !officialHost(u.Hostname()) {
+		return fmt.Errorf("refusing to download from %s (not an official release site)", u.Host)
+	}
+	return nil
+}
+
+// AllowAnyHost turns off the official-site check (tests only).
+var AllowAnyHost = false
 
 func p2poolAsset() *regexp.Regexp {
 	switch runtime.GOOS + "/" + runtime.GOARCH {
@@ -223,7 +330,13 @@ func FindHash(sums, fileName string) (string, error) {
 }
 
 func getText(url string) (string, error) {
-	req, _ := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return "", err
+	}
+	if err := checkURL(req.URL); err != nil {
+		return "", err
+	}
 	req.Header.Set("User-Agent", "averion-p2pool")
 	resp, err := Client.Do(req)
 	if err != nil {
@@ -238,7 +351,13 @@ func getText(url string) (string, error) {
 }
 
 func download(url, dir string, logf func(string, ...any)) (string, string, error) {
-	req, _ := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return "", "", err
+	}
+	if err := checkURL(req.URL); err != nil {
+		return "", "", err
+	}
 	req.Header.Set("User-Agent", "averion-p2pool")
 	resp, err := Client.Do(req)
 	if err != nil {
@@ -247,6 +366,9 @@ func download(url, dir string, logf func(string, ...any)) (string, string, error
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		return "", "", fmt.Errorf("%s", resp.Status)
+	}
+	if resp.ContentLength > MaxDownload {
+		return "", "", fmt.Errorf("file is unexpectedly large (%d MB)", resp.ContentLength>>20)
 	}
 	name := path.Base(resp.Request.URL.Path) // name after redirects
 	f, err := os.CreateTemp(dir, "dl-*")
@@ -264,6 +386,11 @@ func download(url, dir string, logf func(string, ...any)) (string, string, error
 				return "", "", err
 			}
 			n += int64(k)
+			if n > MaxDownload {
+				f.Close()
+				os.Remove(f.Name())
+				return "", "", fmt.Errorf("file is unexpectedly large (over %d MB)", MaxDownload>>20)
+			}
 			if n >= next {
 				logf("  %d MB of %d MB", n>>20, resp.ContentLength>>20)
 				next += int64(ProgressEvery)
@@ -299,9 +426,10 @@ func Extract(archive, name, dest string) error {
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return err
 	}
+	budget := MaxUnpacked
 	switch {
 	case strings.HasSuffix(name, ".zip"):
-		return unzip(archive, dest)
+		return unzip(archive, dest, &budget)
 	case strings.HasSuffix(name, ".tar.gz"), strings.HasSuffix(name, ".tgz"):
 		f, err := os.Open(archive)
 		if err != nil {
@@ -312,9 +440,9 @@ func Extract(archive, name, dest string) error {
 		if err != nil {
 			return err
 		}
-		return untar(tar.NewReader(gz), dest)
+		return untar(tar.NewReader(gz), dest, &budget)
 	case strings.HasSuffix(name, ".tar.bz2"):
-		return untarBz2(archive, dest)
+		return untarBz2(archive, dest, &budget)
 	}
 	return fmt.Errorf("unsupported archive type: %s", name)
 }
@@ -327,7 +455,7 @@ func safeJoin(dest, name string) (string, error) {
 	return p, nil
 }
 
-func unzip(archive, dest string) error {
+func unzip(archive, dest string, budget *int64) error {
 	zr, err := zip.OpenReader(archive)
 	if err != nil {
 		return err
@@ -349,7 +477,7 @@ func unzip(archive, dest string) error {
 		if err != nil {
 			return err
 		}
-		err = writeFile(p, rc, f.Mode())
+		err = writeFile(p, rc, f.Mode(), budget)
 		rc.Close()
 		if err != nil {
 			return err
@@ -358,7 +486,7 @@ func unzip(archive, dest string) error {
 	return nil
 }
 
-func untar(tr *tar.Reader, dest string) error {
+func untar(tr *tar.Reader, dest string, budget *int64) error {
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
@@ -378,33 +506,35 @@ func untar(tr *tar.Reader, dest string) error {
 			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 				return err
 			}
-			if err := writeFile(p, tr, os.FileMode(h.Mode)); err != nil {
+			if err := writeFile(p, tr, os.FileMode(h.Mode), budget); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-func writeFile(p string, r io.Reader, mode os.FileMode) error {
-	if mode == 0 {
-		mode = 0o644
-	}
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode|0o600)
+func writeFile(p string, r io.Reader, mode os.FileMode, budget *int64) error {
+	mode = mode.Perm()&0o755 | 0o600 // no setuid/setgid/sticky or world-writable bits
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(f, r); err != nil {
-		f.Close()
-		return err
+	n, err := io.Copy(f, io.LimitReader(r, *budget+1))
+	*budget -= n
+	if err == nil && *budget < 0 {
+		err = fmt.Errorf("archive unpacks to more than %d MB", MaxUnpacked>>20)
 	}
-	return f.Close()
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
-func untarBz2(archive, dest string) error {
+func untarBz2(archive, dest string, budget *int64) error {
 	f, err := os.Open(archive)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	return untar(tar.NewReader(bzip2.NewReader(f)), dest)
+	return untar(tar.NewReader(bzip2.NewReader(f)), dest, budget)
 }

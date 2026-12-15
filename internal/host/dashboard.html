@@ -82,6 +82,14 @@
 </header>
 
 <main>
+  <section id="updateBox" class="hidden" style="border-color:var(--warn)">
+    <h2 style="color:var(--warn)">Updates available</h2>
+    <div id="updateText"></div>
+    <p class="muted" style="font-size:12px">Monero and P2Pool must be updated before network upgrades or mining stops earning.
+      Updates are the official releases, checked against their publishers' checksums. Mining pauses for a minute while they install.</p>
+    <button class="primary" id="updateBtn">Update now</button>
+  </section>
+
   <section id="errorBox" class="hidden" style="border-color:var(--bad)">
     <h2 style="color:var(--bad)">Something went wrong</h2>
     <div id="errorText"></div>
@@ -319,6 +327,11 @@ $('startBtn').onclick = async () => {
   refresh();
 };
 $('stopBtn').onclick = async () => { $('stopBtn').disabled = true; await api('/api/stop').catch(() => {}); setTimeout(refresh, 800); };
+$('updateBtn').onclick = async () => {
+  $('updateBtn').disabled = true;
+  try { await api('/api/update-tools'); } catch (e) { alert(e.message); }
+  setTimeout(() => { $('updateBtn').disabled = false; refresh(); }, 1500);
+};
 $('copyTok').onclick = () => navigator.clipboard.writeText($('fleetToken').textContent);
 $('rotateTok').onclick = async () => {
   if (!confirm('Make a new fleet token? Every worker will need the new token.')) return;
@@ -374,6 +387,9 @@ function render(s) {
   $('stopBtn').classList.toggle('hidden', !active);
   $('stopBtn').disabled = false;
   $('errorBox').classList.toggle('hidden', !s.error);
+  const ups = s.updates || [];
+  $('updateBox').classList.toggle('hidden', ups.length === 0);
+  $('updateText').textContent = ups.map(u => `${u.tool} ${u.installed} → ${u.latest}`).join(' · ');
   $('errorText').textContent = s.error || '';
   $('fleetHr').textContent = hr(s.fleet_hashrate);
 

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"sync"
@@ -23,7 +24,9 @@ import (
 
 	"github.com/mday440/averion-p2pool/internal/config"
 	"github.com/mday440/averion-p2pool/internal/host"
+	"github.com/mday440/averion-p2pool/internal/proc"
 	"github.com/mday440/averion-p2pool/internal/tray"
+	"github.com/mday440/averion-p2pool/internal/web"
 	"github.com/mday440/averion-p2pool/internal/worker"
 )
 
@@ -40,6 +43,15 @@ func main() {
 	noBrowser := fs.Bool("no-browser", false, "don't open the dashboard in a web browser")
 	autostart := fs.Bool("autostart", false, "host: start mining right away if settings are complete")
 	fs.Parse(args)
+	if mode == "host" || mode == "worker" {
+		if dd, err := config.DataDir(); err == nil {
+			// End programs a crashed earlier run left behind, then record ours.
+			proc.SetPIDDir(filepath.Join(dd, "run", mode))
+			if ended := proc.CleanupOrphans(filepath.Join(dd, "tools")); len(ended) > 0 {
+				fmt.Println("ended leftover programs from an earlier run:", ended)
+			}
+		}
+	}
 
 	var err error
 	switch mode {
@@ -93,6 +105,7 @@ func runHost(noBrowser, autostart bool) error {
 	}
 	go serve(dash, h.DashboardHandler())
 	go serve(fleet, h.FleetHandler())
+	go h.WatchUpdates()
 	go func() {
 		if err := h.ServeDiscovery(); err != nil {
 			fmt.Println("note: workers can't find this host automatically:", err)
@@ -265,7 +278,7 @@ func workerStatus(s worker.Status) string {
 }
 
 func serve(ln net.Listener, h http.Handler) {
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	srv := web.NewServer(h)
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Println("server:", err)
 	}

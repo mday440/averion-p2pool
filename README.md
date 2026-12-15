@@ -61,9 +61,18 @@ averion-p2pool worker [--no-browser]
 averion-p2pool version
 ```
 
-Settings, logs and downloaded tools live in your user config folder
-(`%AppData%\AverionP2Pool` on Windows, `~/Library/Application Support/AverionP2Pool`
-on macOS, `~/.config/AverionP2Pool` on Linux), or in `$AVERION_P2POOL_HOME` if set.
+Settings live in your user config folder (`%AppData%\AverionP2Pool` on
+Windows, `~/Library/Application Support/AverionP2Pool` on macOS,
+`~/.config/AverionP2Pool` on Linux). The blockchain and downloaded programs go
+in `%LocalAppData%\AverionP2Pool` on Windows and the same folder elsewhere.
+`$AVERION_P2POOL_HOME` overrides both.
+
+### Updates
+
+Monero and P2Pool must be updated before network upgrades. The host checks for
+new official releases at start and every 12 hours and shows **Updates
+available** on the dashboard; **Update now** installs them (checked against
+their checksums) and restarts mining. Workers keep XMRig up to date daily.
 
 ## Ports
 
@@ -85,6 +94,10 @@ Release builds are not code-signed yet. Windows **Smart App Control** blocks
 unsigned programs, so it will block Averion P2Pool until signing is in place.
 Signing is planned through the SignPath Foundation open-source program; see the
 [code signing policy](CODE_SIGNING_POLICY.md) and [privacy policy](PRIVACY.md).
+
+## Security
+
+See [SECURITY.md](SECURITY.md) and the latest review in [docs/AUDIT.md](docs/AUDIT.md).
 
 ## Building
 

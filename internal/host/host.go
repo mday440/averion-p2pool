@@ -9,11 +9,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,6 +47,96 @@ type Host struct {
 	running  bool
 
 	pair pairing
+
+	updates []ToolUpdate // newer official releases found by checkUpdates
+}
+
+// ToolUpdate is a newer official release of an installed program.
+type ToolUpdate struct {
+	Tool      string `json:"tool"`
+	Installed string `json:"installed"`
+	Latest    string `json:"latest"`
+}
+
+var versionRe = regexp.MustCompile(`v?\d+(\.\d+)+`)
+
+// Ver pulls a version like "v4.9" out of a release file name.
+func Ver(name string) string { return versionRe.FindString(name) }
+
+// checkUpdates compares installed programs with the newest official releases.
+// Monero and P2Pool need updating before network upgrades, so this runs at
+// start and twice a day.
+func (h *Host) checkUpdates() {
+	tools := filepath.Join(h.dir, "tools")
+	var found []ToolUpdate
+	for _, t := range []fetch.Tool{fetch.Monerod, fetch.P2Pool, fetch.XMRig} {
+		have := fetch.Installed(tools, t)
+		if have == "" {
+			continue
+		}
+		latest, err := fetch.Latest(t)
+		if err != nil || latest == "" || latest == have {
+			continue
+		}
+		found = append(found, ToolUpdate{Tool: string(t), Installed: Ver(have), Latest: Ver(latest)})
+	}
+	h.mu.Lock()
+	h.updates = found
+	h.mu.Unlock()
+	for _, u := range found {
+		h.logf("update available: %s %s → %s", u.Tool, u.Installed, u.Latest)
+	}
+}
+
+// WatchUpdates checks for program updates now and every 12 hours.
+func (h *Host) WatchUpdates() {
+	for {
+		if !h.store.Get().NoUpdateCheck {
+			h.checkUpdates()
+		}
+		time.Sleep(12 * time.Hour)
+	}
+}
+
+// UpdateTools installs the newer releases found by checkUpdates, stopping
+// and restarting mining around it if it was running.
+func (h *Host) UpdateTools() error {
+	h.mu.Lock()
+	if h.phase == "installing" {
+		h.mu.Unlock()
+		return errors.New("busy starting; try again in a moment")
+	}
+	list := append([]ToolUpdate{}, h.updates...)
+	was := h.running
+	h.mu.Unlock()
+	if len(list) == 0 {
+		return errors.New("everything is up to date")
+	}
+	go func() {
+		if was {
+			h.Stop()
+		}
+		h.setPhase("installing", "")
+		tools := filepath.Join(h.dir, "tools")
+		var failed error
+		for _, u := range list {
+			if _, err := fetch.Install(tools, fetch.Tool(u.Tool), h.logf); err != nil {
+				failed = err
+				h.logf("update failed, keeping the old version: %v", err)
+			}
+		}
+		h.setPhase("idle", "")
+		h.checkUpdates()
+		if failed != nil {
+			h.setPhase("error", "update failed: "+failed.Error())
+		}
+		if was {
+			if err := h.Start(); err != nil {
+				h.logf("restart after update: %v", err)
+			}
+		}
+	}()
+	return nil
 }
 
 // Worker is one machine that checks in.
@@ -65,7 +159,7 @@ type Worker struct {
 }
 
 func New(store *config.Store) (*Host, error) {
-	dir, err := config.Dir()
+	dir, err := config.DataDir()
 	if err != nil {
 		return nil, err
 	}
@@ -115,14 +209,37 @@ func ValidateSettings(c config.Host) error {
 	switch c.NodeMode {
 	case "local":
 	case "remote":
-		if c.RemoteHost == "" {
-			return errors.New("enter the remote node's address")
+		if err := ValidHost(c.RemoteHost); err != nil {
+			return fmt.Errorf("remote node address: %w", err)
+		}
+		if !validPort(c.RemoteRPC) || !validPort(c.RemoteZMQ) {
+			return errors.New("remote node ports must be between 1 and 65535")
 		}
 	default:
 		return errors.New("node mode must be local or remote")
 	}
+	if !validPort(c.StratumPort) {
+		return errors.New("stratum port must be between 1 and 65535")
+	}
+	if c.StratumPort == c.FleetPort || c.StratumPort == c.DashboardPort {
+		return errors.New("stratum port can't be the same as the fleet or dashboard port")
+	}
+	if c.HostThreads < 0 || c.HostThreads > 1024 {
+		return errors.New("CPU threads must be 0 (automatic) or a positive number")
+	}
 	return nil
 }
+
+func validPort(p int) bool { return p > 0 && p <= 65535 }
+
+// ValidHost accepts an IP address or a plain host name; see config.ValidHost.
+func ValidHost(h string) error { return config.ValidHost(h) }
+
+// Space the node needs, with some room to grow.
+const (
+	needPrunedGB = 110
+	needFullGB   = 260
+)
 
 // Start installs anything missing and starts the services. It returns at once;
 // progress shows on the dashboard.
@@ -132,14 +249,22 @@ func (h *Host) Start() error {
 		return err
 	}
 	h.mu.Lock()
-	if h.phase == "installing" {
+	switch h.phase {
+	case "installing":
 		h.mu.Unlock()
 		return errors.New("already starting")
+	case "running":
+		h.mu.Unlock()
+		return errors.New("already mining; stop first to apply new settings")
 	}
 	h.phase, h.running = "installing", true
 	h.mu.Unlock()
 	go func() {
-		if err := h.start(c); err != nil {
+		err := h.start(c)
+		if errors.Is(err, errStopped) {
+			return // the user pressed Stop during setup
+		}
+		if err != nil {
 			h.logf("error: %v", err)
 			h.setPhase("error", err.Error())
 			h.Stop()
@@ -151,7 +276,23 @@ func (h *Host) Start() error {
 	return nil
 }
 
+var errStopped = errors.New("stopped")
+
+func (h *Host) stillWanted() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.running
+}
+
 func (h *Host) start(c config.Host) error {
+	if c.NodeMode == "local" {
+		if err := h.checkLocalNode(c); err != nil {
+			return err
+		}
+	}
+	if err := portFree(c.StratumPort); err != nil {
+		return fmt.Errorf("port %d is already in use (is another P2Pool running?). Change the stratum port or stop the other program", c.StratumPort)
+	}
 	tools := filepath.Join(h.dir, "tools")
 	if err := os.MkdirAll(tools, 0o755); err != nil {
 		return err
@@ -170,6 +311,9 @@ func (h *Host) start(c config.Host) error {
 			return err
 		}
 		paths[t] = p
+		if !h.stillWanted() {
+			return errStopped
+		}
 	}
 
 	rpcHost, rpcPort, zmqPort := "127.0.0.1", 18081, 18083
@@ -189,7 +333,7 @@ func (h *Host) start(c config.Host) error {
 		}
 		h.node.Start(paths[fetch.Monerod], args, data)
 	} else {
-		rpcHost, rpcPort, zmqPort = c.RemoteHost, c.RemoteRPC, c.RemoteZMQ
+		rpcHost, rpcPort, zmqPort = strings.TrimSpace(c.RemoteHost), c.RemoteRPC, c.RemoteZMQ
 	}
 
 	pdata := filepath.Join(h.dir, "p2pool")
@@ -219,6 +363,34 @@ func (h *Host) start(c config.Host) error {
 	}
 	h.logf("services started (sidechain: %s, node: %s)", c.Sidechain, c.NodeMode)
 	return nil
+}
+
+// checkLocalNode refuses to start a second node next to one that's already
+// running, and checks there's room for the blockchain.
+func (h *Host) checkLocalNode(c config.Host) error {
+	if nodeInfo(c).OK {
+		return errors.New("a Monero node is already running on this computer (port 18081). Choose \"Use a node I already run\" with address 127.0.0.1, or close the other node")
+	}
+	data := filepath.Join(h.dir, "monero")
+	if _, err := os.Stat(filepath.Join(data, "lmdb", "data.mdb")); err == nil {
+		return nil // blockchain already here; monerod manages its own growth
+	}
+	need := uint64(needFullGB)
+	if c.Prune {
+		need = needPrunedGB
+	}
+	if free, ok := diskFree(h.dir); ok && free < need<<30 {
+		return fmt.Errorf("not enough disk space for the blockchain: %d GB free, about %d GB needed on the drive holding %s", free>>30, need, h.dir)
+	}
+	return nil
+}
+
+func portFree(port int) error {
+	ln, err := net.Listen("tcp", ":"+strconv.Itoa(port))
+	if err != nil {
+		return err
+	}
+	return ln.Close()
 }
 
 // Stop ends every service. monerod is asked to save and exit over RPC first.
@@ -259,7 +431,7 @@ func nodeInfo(c config.Host) NodeInfo {
 	}
 	cl := &http.Client{Timeout: 3 * time.Second}
 	body := []byte(`{"jsonrpc":"2.0","id":"0","method":"get_info"}`)
-	resp, err := cl.Post(fmt.Sprintf("http://%s:%d/json_rpc", host, port), "application/json", bytes.NewReader(body))
+	resp, err := cl.Post("http://"+net.JoinHostPort(strings.TrimSpace(host), strconv.Itoa(port))+"/json_rpc", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return NodeInfo{}
 	}
@@ -267,7 +439,7 @@ func nodeInfo(c config.Host) NodeInfo {
 	var r struct {
 		Result NodeInfo `json:"result"`
 	}
-	if json.NewDecoder(resp.Body).Decode(&r) != nil {
+	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&r) != nil {
 		return NodeInfo{}
 	}
 	r.Result.OK = true
@@ -275,7 +447,11 @@ func nodeInfo(c config.Host) NodeInfo {
 }
 
 func (h *Host) poolStats() json.RawMessage {
-	b, err := os.ReadFile(filepath.Join(h.dir, "p2pool", "api", "local", "stratum"))
+	p := filepath.Join(h.dir, "p2pool", "api", "local", "stratum")
+	if st, err := os.Stat(p); err != nil || time.Since(st.ModTime()) > 3*time.Minute || st.Size() > 1<<20 {
+		return nil // missing, stale (P2Pool stopped) or unexpectedly large
+	}
+	b, err := os.ReadFile(p)
 	if err != nil || !json.Valid(b) {
 		return nil
 	}
@@ -316,6 +492,9 @@ func (h *Host) checkin(addr string, req checkinReq) checkinResp {
 	defer h.mu.Unlock()
 	w := h.workers[req.ID]
 	if w == nil {
+		if len(h.workers) >= MaxMachines {
+			h.dropOldestLocked()
+		}
 		w = &Worker{ID: req.ID}
 		h.workers[req.ID] = w
 	}
@@ -346,6 +525,7 @@ type State struct {
 	Pool     json.RawMessage `json:"pool,omitempty"`
 	HostRig  *xmrig.Stats    `json:"host_rig,omitempty"`
 	Workers  []Worker        `json:"workers"`
+	Updates  []ToolUpdate    `json:"updates"`
 	Fleet    float64         `json:"fleet_hashrate"`
 	Events   []string        `json:"events"`
 }
@@ -369,6 +549,7 @@ func (h *Host) State(logLines int) State {
 	}
 	h.mu.Lock()
 	s.Phase, s.Error = h.phase, h.phaseErr
+	s.Updates = append([]ToolUpdate{}, h.updates...)
 	s.Events = append([]string{}, h.events...)
 	for _, w := range h.workers {
 		cp := *w
@@ -383,6 +564,22 @@ func (h *Host) State(logLines int) State {
 	h.mu.Unlock()
 	sort.Slice(s.Workers, func(i, j int) bool { return s.Workers[i].Name < s.Workers[j].Name })
 	return s
+}
+
+// MaxMachines caps how many machines the host keeps track of.
+const MaxMachines = 256
+
+// dropOldestLocked forgets the machine that checked in longest ago.
+func (h *Host) dropOldestLocked() {
+	var oldest *Worker
+	for _, w := range h.workers {
+		if oldest == nil || w.LastSeen.Before(oldest.LastSeen) {
+			oldest = w
+		}
+	}
+	if oldest != nil {
+		delete(h.workers, oldest.ID)
+	}
 }
 
 func (h *Host) setPaused(id string, paused bool) bool {

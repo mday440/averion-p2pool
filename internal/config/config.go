@@ -7,8 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
 	"sync"
 
 	"github.com/mday440/averion-p2pool/internal/rules"
@@ -49,6 +53,9 @@ type Worker struct {
 type Config struct {
 	Host   Host   `json:"host"`
 	Worker Worker `json:"worker"`
+	// NoUpdateCheck turns off the automatic checks for new Monero, P2Pool
+	// and XMRig releases (set "no_update_check": true in config.json).
+	NoUpdateCheck bool `json:"no_update_check,omitempty"`
 }
 
 func Defaults() Config {
@@ -80,6 +87,22 @@ func Dir() (string, error) {
 	}
 	d := filepath.Join(base, "AverionP2Pool")
 	return d, os.MkdirAll(d, 0o700)
+}
+
+// DataDir is where large files live: the blockchain, P2Pool data and the
+// downloaded programs. On Windows that's %LocalAppData%, never the roaming
+// profile (which some networks copy to a server at every sign-in).
+func DataDir() (string, error) {
+	if d := os.Getenv("AVERION_P2POOL_HOME"); d != "" {
+		return d, os.MkdirAll(d, 0o700)
+	}
+	if runtime.GOOS == "windows" {
+		if base := os.Getenv("LOCALAPPDATA"); base != "" {
+			d := filepath.Join(base, "AverionP2Pool")
+			return d, os.MkdirAll(d, 0o700)
+		}
+	}
+	return Dir()
 }
 
 type Store struct {
@@ -145,4 +168,21 @@ func NewToken() string {
 		panic(err)
 	}
 	return hex.EncodeToString(b)
+}
+
+var hostnameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
+
+// ValidHost accepts an IP address or a plain host name (letters, digits,
+// dots and dashes), so it can't smuggle a path, port or other URL parts.
+func ValidHost(h string) error {
+	h = strings.TrimSpace(h)
+	switch {
+	case h == "":
+		return errors.New("enter an address")
+	case net.ParseIP(h) != nil:
+		return nil
+	case len(h) <= 253 && hostnameRe.MatchString(h):
+		return nil
+	}
+	return errors.New("enter just an IP address or host name (no http://, port or slashes)")
 }

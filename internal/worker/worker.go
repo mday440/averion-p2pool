@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -62,17 +63,23 @@ type Agent struct {
 	machine     rules.Machine
 	installing  bool
 	soon        chan struct{} // report to the host now (state changed)
+	updateXMRig bool          // a newer XMRig release was found
+	lastUpdate  time.Time
 }
 
 func New(store *config.Store) (*Agent, error) {
-	dir, err := config.Dir()
+	cfgDir, err := config.Dir()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := config.DataDir()
 	if err != nil {
 		return nil, err
 	}
 	a := &Agent{store: store, dir: dir, miner: proc.New("xmrig"), tok: config.NewToken(), soon: make(chan struct{}, 1)}
 	a.miner.StopTimeout = 5 * time.Second
 	a.machine.IdleSecs = -1
-	a.id, err = loadID(dir)
+	a.id, err = loadID(cfgDir)
 	return a, err
 }
 
@@ -103,10 +110,7 @@ func validHost(h string) error {
 	if strings.TrimSpace(h) == "" {
 		return errors.New("enter the host computer's address")
 	}
-	if strings.ContainsAny(h, ":/ ") && net.ParseIP(h) == nil {
-		return errors.New("enter just the address (no http://, no port)")
-	}
-	return nil
+	return config.ValidHost(h)
 }
 
 // Run checks in and enforces rules until stop is closed.
@@ -123,6 +127,7 @@ func (a *Agent) Run(stop <-chan struct{}) {
 			return
 		case <-checkin.C:
 			a.tick()
+			a.maybeCheckUpdate()
 		case <-a.soon:
 			time.Sleep(2 * time.Second) // let XMRig start or stop first
 			a.tick()
@@ -177,7 +182,7 @@ func (a *Agent) tick() {
 		a.mu.Lock()
 		a.hostOK, a.hostMine, a.hostMsg = false, false, "the host no longer accepts this computer; pair it again"
 		a.mu.Unlock()
-	case resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&r) != nil:
+	case resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&r) != nil:
 		a.mu.Lock()
 		a.hostOK, a.hostMsg = false, "unexpected answer from the host ("+resp.Status+")"
 		a.mu.Unlock()
@@ -194,7 +199,13 @@ func (a *Agent) tick() {
 // apply starts or stops XMRig from the host's answer, the fleet rules and
 // the local pause button.
 func (a *Agent) apply() {
-	onBat, idle := Probe()
+	a.mu.Lock()
+	needProbe := a.policy.PauseOnBattery || a.policy.IdleOnly
+	a.mu.Unlock()
+	onBat, idle := false, -1
+	if needProbe { // reading battery/idle state costs a little on macOS; skip it when unused
+		onBat, idle = Probe()
+	}
 	c := a.store.Get().Worker
 	a.mu.Lock()
 	a.machine = rules.Machine{OnBattery: onBat, IdleSecs: idle}
@@ -252,7 +263,20 @@ func (a *Agent) startMiner(target string, threads int, c config.Worker) {
 
 	tools := filepath.Join(a.dir, "tools")
 	os.MkdirAll(tools, 0o755)
-	path, err := fetch.Ensure(tools, fetch.XMRig, func(f string, v ...any) { fmt.Printf(f+"\n", v...) })
+	logf := func(f string, v ...any) { fmt.Printf(f+"\n", v...) }
+	a.mu.Lock()
+	upd := a.updateXMRig
+	a.mu.Unlock()
+	if upd {
+		a.miner.Stop() // the running copy must stop before it can be replaced
+		if _, err := fetch.Install(tools, fetch.XMRig, logf); err != nil {
+			logf("XMRig update failed, keeping the old version: %v", err)
+		}
+		a.mu.Lock()
+		a.updateXMRig = false
+		a.mu.Unlock()
+	}
+	path, err := fetch.Ensure(tools, fetch.XMRig, logf)
 	if err != nil {
 		a.mu.Lock()
 		a.lastErr = err.Error()
@@ -264,6 +288,35 @@ func (a *Agent) startMiner(target string, threads int, c config.Worker) {
 	a.mu.Lock()
 	a.target, a.threads, a.lastErr = target, threads, ""
 	a.mu.Unlock()
+}
+
+// maybeCheckUpdate looks for a newer official XMRig once a day and, if there
+// is one, restarts the miner on it.
+func (a *Agent) maybeCheckUpdate() {
+	if a.store.Get().NoUpdateCheck {
+		return
+	}
+	a.mu.Lock()
+	due := time.Since(a.lastUpdate) > 24*time.Hour
+	if due {
+		a.lastUpdate = time.Now()
+	}
+	a.mu.Unlock()
+	if !due {
+		return
+	}
+	go func() {
+		tools := filepath.Join(a.dir, "tools")
+		have := fetch.Installed(tools, fetch.XMRig)
+		latest, err := fetch.Latest(fetch.XMRig)
+		if have == "" || err != nil || latest == have {
+			return
+		}
+		a.mu.Lock()
+		a.updateXMRig, a.target = true, "" // target "" makes apply restart the miner
+		a.mu.Unlock()
+		a.apply()
+	}()
 }
 
 // SetPaused pauses or resumes mining on this machine only.
@@ -302,7 +355,7 @@ func (a *Agent) Pair(hostAddr string, fleetPort int, code, name string) error {
 		FleetToken string `json:"fleet_token"`
 		FleetPort  int    `json:"fleet_port"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil || len(r.FleetToken) < 16 {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&r); err != nil || len(r.FleetToken) < 16 || r.FleetPort <= 0 || r.FleetPort > 65535 {
 		return errors.New("unexpected answer from the host")
 	}
 	err = a.store.Update(func(c *config.Config) {

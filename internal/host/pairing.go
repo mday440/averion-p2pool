@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mday440/averion-p2pool/internal/web"
 )
 
 // Pairing lets a worker join with a short code instead of the long fleet
@@ -120,12 +122,22 @@ func (h *Host) ServeDiscovery() error {
 	}
 	defer conn.Close()
 	buf := make([]byte, 256)
+	var window time.Time
+	replies := 0
 	for {
 		n, from, err := conn.ReadFromUDP(buf)
 		if err != nil {
 			return err
 		}
-		if string(buf[:n]) != DiscoveryHello {
+		// Answer only computers on a local network or VPN, and at most 20
+		// times a second, so this can't be used to bounce traffic at others.
+		if string(buf[:n]) != DiscoveryHello || !web.PrivateSource(from.IP) {
+			continue
+		}
+		if now := time.Now(); now.Sub(window) > time.Second {
+			window, replies = now, 0
+		}
+		if replies++; replies > 20 {
 			continue
 		}
 		name, _ := os.Hostname()

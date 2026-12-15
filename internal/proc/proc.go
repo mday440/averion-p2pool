@@ -42,6 +42,10 @@ type Proc struct {
 
 const maxLines = 300
 
+// testHookAfterStart lets tests act in the gap between a program starting
+// and the supervisor recording it.
+var testHookAfterStart func(*Proc)
+
 func New(name string) *Proc { return &Proc{Name: name, state: Stopped} }
 
 // Start runs path with args (in dir). It is restarted automatically if it exits
@@ -104,7 +108,10 @@ func (p *Proc) loop(gen int) {
 		}
 		cmd := exec.Command(p.path, p.args...)
 		cmd.Dir = p.dir
-		hideWindow(cmd)
+		// After the program exits, don't wait more than this for its output
+		// to close: a helper process it left behind could hold it open forever.
+		cmd.WaitDelay = 2 * time.Second
+		prepare(cmd)
 		pr, pw := io.Pipe()
 		cmd.Stdout, cmd.Stderr = pw, pw
 		p.state = Starting
@@ -112,6 +119,9 @@ func (p *Proc) loop(gen int) {
 
 		go p.capture(pr)
 		err := cmd.Start()
+		if err == nil && testHookAfterStart != nil {
+			testHookAfterStart(p)
+		}
 		p.mu.Lock()
 		if err != nil {
 			p.addLocked("[averion] could not start: " + err.Error())
@@ -119,17 +129,25 @@ func (p *Proc) loop(gen int) {
 			p.mu.Unlock()
 			pw.Close()
 		} else {
+			bindToParent(cmd) // ends with this app, even if the app crashes
+			recordPID(p.Name, cmd.Process.Pid)
 			p.cmd, p.done = cmd, make(chan struct{})
 			p.state, p.started = Running, time.Now()
 			p.addLocked("[averion] started " + p.Name)
 			done := p.done
+			if !p.want || p.gen != gen {
+				// Stop was called while the program was launching: it saw no
+				// process to stop, so stop it here.
+				cmd.Process.Kill()
+			}
 			p.mu.Unlock()
 			err = cmd.Wait()
+			clearPID(p.Name)
 			pw.Close()
 			close(done)
 			p.mu.Lock()
 			p.cmd = nil
-			if !p.want {
+			if !p.want || p.gen != gen {
 				p.state = Stopped
 				p.addLocked("[averion] stopped " + p.Name)
 				p.mu.Unlock()
@@ -164,6 +182,9 @@ func (p *Proc) capture(r io.Reader) {
 		p.addLocked(stripANSI(sc.Text()))
 		p.mu.Unlock()
 	}
+	// A line longer than the buffer stops the scanner. Keep draining so the
+	// program never blocks writing to a full pipe.
+	io.Copy(io.Discard, r)
 }
 
 func (p *Proc) addLocked(s string) {

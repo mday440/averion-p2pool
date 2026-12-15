@@ -6,26 +6,31 @@ on:
     tags: ["v*"]
   pull_request:
 
+# Least privilege: jobs can only read the repository, except the release job.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: { go-version: "1.22" }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: stable, cache: false }
       - run: go vet ./...
-      - run: go test ./...
+      - run: go test -race ./...
+      - name: Check dependencies and Go itself for known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
 
   build:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: { go-version: "1.22" }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: stable, cache: false }
       - name: Cross-compile
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
@@ -39,15 +44,16 @@ jobs:
               -o dist/$os-$arch/averion-p2pool$ext ./cmd/averion-p2pool
           done
           echo "$VERSION" > dist/VERSION
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: binaries, path: dist }
 
   windows-installer:
     needs: build
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: binaries, path: dist }
       - name: Build installer
         shell: pwsh
@@ -56,29 +62,32 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\iscc.exe" "/DAppVersion=$v" installer\averion-p2pool.iss
       # Code signing goes here once the project is accepted by a free
       # open-source signing program (for example SignPath Foundation).
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: windows-installer, path: "dist/AverionP2Pool-Setup-*.exe" }
 
   macos-app:
     needs: build
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: { go-version: "1.22" }
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: stable, cache: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: binaries, path: dist-bin }
       - name: Build menu bar app
         run: macos/build.sh "$(cat dist-bin/VERSION)"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: macos-worker-app, path: "dist/macos/AverionP2Pool-Worker-macOS-*.zip" }
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build, windows-installer, macos-app]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { path: out }
       - name: Package
         run: |
@@ -90,7 +99,7 @@ jobs:
           mv windows-installer/*.exe .
           mv macos-worker-app/*.zip .
           sha256sum *.tar.gz *.exe *.zip > SHA256SUMS
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
