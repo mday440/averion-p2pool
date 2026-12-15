@@ -66,8 +66,9 @@ unwanted application" because malware sometimes bundles it. If XMRig is
 quarantined, add an exclusion for the Averion P2Pool tools folder.
 
 Release builds are not code-signed yet. Windows **Smart App Control** blocks
-unsigned programs, so it will block Averion P2Pool until signing is in place
-(planned through a free open-source signing program).
+unsigned programs, so it will block Averion P2Pool until signing is in place.
+Signing is planned through the SignPath Foundation open-source program; see the
+[code signing policy](CODE_SIGNING_POLICY.md) and [privacy policy](PRIVACY.md).
 
 ## Building
 
