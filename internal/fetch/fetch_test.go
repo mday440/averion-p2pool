@@ -83,6 +83,9 @@ func TestEnsureFromGitHub(t *testing.T) {
 		case "/repos/xmrig/xmrig/releases/latest":
 			fmt.Fprintf(w, `{"tag_name":"v9.9.9","assets":[{"name":"%s","browser_download_url":"%s/dl/%s"},{"name":"SHA256SUMS","browser_download_url":"%s/dl/SHA256SUMS"}]}`, asset, srv.URL, asset, srv.URL)
 		case "/dl/" + asset:
+			// Like GitHub: the real file lives at a storage URL named by a random ID.
+			http.Redirect(w, r, srv.URL+"/storage/b125f19a-0f62-414d-8622-f6dce4a1f3ea?sig=x", http.StatusFound)
+		case "/storage/b125f19a-0f62-414d-8622-f6dce4a1f3ea":
 			b := archive
 			if tamper {
 				b = append(append([]byte{}, archive...), 0)
@@ -149,5 +152,34 @@ func TestUnpackLimit(t *testing.T) {
 	os.WriteFile(p, tgz(t, map[string]string{"a": strings.Repeat("x", 600), "b": strings.Repeat("y", 600)}), 0o644)
 	if err := Extract(p, "big.tar.gz", filepath.Join(dir, "out")); err == nil {
 		t.Fatal("expected unpack limit error")
+	}
+}
+
+func TestArchiveNameFromRedirects(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cli/win64": // like getmonero.org: short link to the real name
+			http.Redirect(w, r, "/files/monero-win-x64-v0.18.4.4.zip", http.StatusFound)
+		case "/files/monero-win-x64-v0.18.4.4.zip":
+			w.Write([]byte("x"))
+		case "/disp":
+			w.Header().Set("Content-Disposition", `attachment; filename="p2pool-v4.9-windows-x64.zip"`)
+			w.Write([]byte("x"))
+		}
+	}))
+	defer srv.Close()
+	for u, want := range map[string]string{
+		srv.URL + "/cli/win64": "monero-win-x64-v0.18.4.4.zip",
+		srv.URL + "/disp":      "p2pool-v4.9-windows-x64.zip",
+	} {
+		resp, err := http.Get(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if got := archiveName(resp); got != want {
+			t.Errorf("%s: got %q, want %q", u, got, want)
+		}
 	}
 }

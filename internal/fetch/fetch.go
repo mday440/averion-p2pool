@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	neturl "net/url"
 	"os"
@@ -370,7 +371,10 @@ func download(url, dir string, logf func(string, ...any)) (string, string, error
 	if resp.ContentLength > MaxDownload {
 		return "", "", fmt.Errorf("file is unexpectedly large (%d MB)", resp.ContentLength>>20)
 	}
-	name := path.Base(resp.Request.URL.Path) // name after redirects
+	name := archiveName(resp)
+	if name == "" {
+		return "", "", fmt.Errorf("couldn't tell the downloaded file's name")
+	}
 	f, err := os.CreateTemp(dir, "dl-*")
 	if err != nil {
 		return "", "", err
@@ -405,6 +409,31 @@ func download(url, dir string, logf func(string, ...any)) (string, string, error
 		}
 	}
 	return f.Name(), name, nil
+}
+
+var archiveExt = regexp.MustCompile(`(?i)\.(zip|tar\.gz|tgz|tar\.bz2)$`)
+
+// archiveName finds the release file's real name. GitHub redirects release
+// downloads to storage URLs named by random IDs, while getmonero.org
+// redirects a short link (/cli/win64) to the real file name. So: use the
+// server's Content-Disposition name if any, else the last URL in the
+// redirect chain whose path ends in an archive name.
+func archiveName(resp *http.Response) string {
+	if _, params, err := mime.ParseMediaType(resp.Header.Get("Content-Disposition")); err == nil {
+		if n := path.Base(params["filename"]); archiveExt.MatchString(n) {
+			return n
+		}
+	}
+	for r := resp.Request; r != nil; {
+		if n := path.Base(r.URL.Path); archiveExt.MatchString(n) {
+			return n
+		}
+		if r.Response == nil {
+			break
+		}
+		r = r.Response.Request
+	}
+	return ""
 }
 
 func fileSHA256(p string) (string, error) {
