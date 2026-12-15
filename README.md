@@ -53,6 +53,22 @@ WireGuard. Don't forward these ports on your router.
   ad-hoc signed but not notarized yet, so the first time, right-click it and
   choose **Open**.
 
+### Raspberry Pi (and other 64-bit ARM Linux) workers
+
+XMRig publishes no ready-made build for 64-bit ARM Linux, so on a Pi the
+install script builds XMRig from its official source (10-30 minutes), builds
+Averion P2Pool, installs a service that starts at boot, and pairs it with your
+host. Needs Raspberry Pi OS **64-bit**:
+
+```
+curl -fsSLO https://raw.githubusercontent.com/mday440/averion-p2pool/main/scripts/install-pi-worker.sh
+bash install-pi-worker.sh
+```
+
+A Pi mines slowly (a few hundred H/s at most) and runs hot: use a heatsink or
+fan. On a machine without a browser, use `averion-p2pool pair --code AV-XXXX-XXXX`
+to join a host and `averion-p2pool status` to check on it.
+
 ### Uninstalling
 
 - **Windows:** Settings → Apps → Installed apps → Averion P2Pool → Uninstall.

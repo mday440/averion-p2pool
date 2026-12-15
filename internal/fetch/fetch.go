@@ -245,7 +245,7 @@ func urls(t Tool) (url, sumsURL, sumsText string, err error) {
 	case XMRig:
 		a := xmrigAsset()
 		if a == nil {
-			return "", "", "", fmt.Errorf("XMRig has no official build for %s/%s", runtime.GOOS, runtime.GOARCH)
+			return "", "", "", fmt.Errorf("XMRig has no official build for %s/%s. Build it from XMRig's source and put it in the tools/xmrig folder; on a Raspberry Pi, scripts/install-pi-worker.sh does this", runtime.GOOS, runtime.GOARCH)
 		}
 		return githubRelease("xmrig/xmrig", a)
 	}

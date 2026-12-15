@@ -2,11 +2,14 @@
 //
 //	averion-p2pool host     run the node + P2Pool and open the fleet dashboard
 //	averion-p2pool worker   mine into a host from this computer
+//	averion-p2pool pair     join a host from the terminal (for headless machines)
+//	averion-p2pool status   show this worker's status in the terminal
 //	averion-p2pool version
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -42,6 +45,10 @@ func main() {
 	fs := flag.NewFlagSet(mode, flag.ExitOnError)
 	noBrowser := fs.Bool("no-browser", false, "don't open the dashboard in a web browser")
 	autostart := fs.Bool("autostart", false, "host: start mining right away if settings are complete")
+	pairHost := fs.String("host", "", "pair: the host computer's address (found automatically if left out)")
+	pairPort := fs.Int("port", 18991, "pair: the host's fleet port")
+	pairCode := fs.String("code", "", "pair: the pairing code from the host dashboard, like AV-XXXX-XXXX")
+	pairName := fs.String("name", "", "pair: a name for this computer (default: its host name)")
 	fs.Parse(args)
 	if mode == "host" || mode == "worker" {
 		if dd, err := config.DataDir(); err == nil {
@@ -59,10 +66,14 @@ func main() {
 		err = runHost(*noBrowser, *autostart)
 	case "worker":
 		err = runWorker(*noBrowser)
+	case "pair":
+		err = runPair(*pairHost, *pairPort, *pairCode, *pairName)
+	case "status":
+		err = runStatus()
 	case "version", "--version":
 		fmt.Println("averion-p2pool", version)
 	default:
-		fmt.Fprintln(os.Stderr, "usage: averion-p2pool [host|worker|version] [--no-browser] [--autostart]")
+		fmt.Fprintln(os.Stderr, "usage: averion-p2pool [host|worker|pair|status|version] [options]  (averion-p2pool pair -h for pairing options)")
 		os.Exit(2)
 	}
 	if err != nil {
@@ -260,6 +271,63 @@ func runWorker(noBrowser bool) error {
 	fmt.Println("Stopping…")
 	close(stop)
 	<-done
+	return nil
+}
+
+// runPair joins a host from the terminal, for machines without a browser.
+func runPair(hostAddr string, port int, code, name string) error {
+	if code == "" {
+		return fmt.Errorf("give the pairing code from the host dashboard: averion-p2pool pair --code AV-XXXX-XXXX")
+	}
+	if hostAddr == "" {
+		found := worker.Discover(2 * time.Second)
+		switch len(found) {
+		case 0:
+			return fmt.Errorf("no host found on this network; give its address with --host 192.168.x.x")
+		case 1:
+			hostAddr, port = found[0].Addr, found[0].FleetPort
+			fmt.Printf("Found host %s at %s\n", found[0].Name, hostAddr)
+		default:
+			fmt.Println("Several hosts found; choose one with --host:")
+			for _, f := range found {
+				fmt.Printf("  %s  %s\n", f.Addr, f.Name)
+			}
+			return fmt.Errorf("more than one host")
+		}
+	}
+	store, err := config.Open()
+	if err != nil {
+		return err
+	}
+	a, err := worker.New(store)
+	if err != nil {
+		return err
+	}
+	if err := a.Pair(hostAddr, port, code, name); err != nil {
+		return err
+	}
+	fmt.Println("Paired. If the worker is already running as a service, restart it:")
+	fmt.Println("  sudo systemctl restart averion-worker")
+	return nil
+}
+
+// runStatus prints the running worker's status.
+func runStatus() error {
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Get(fmt.Sprintf("http://127.0.0.1:%d/api/status", worker.LocalPort))
+	if err != nil {
+		return fmt.Errorf("the worker isn't running on this computer")
+	}
+	defer resp.Body.Close()
+	var s worker.Status
+	if err := json.NewDecoder(resp.Body).Decode(&s); err != nil {
+		return err
+	}
+	fmt.Printf("Averion P2Pool worker %s\n", s.Version)
+	fmt.Printf("  Name:      %s\n  Host:      %s\n  Status:    %s\n", s.Name, s.Host, workerStatus(s))
+	if s.Error != "" {
+		fmt.Printf("  Problem:   %s\n", s.Error)
+	}
+	fmt.Printf("  Hashrate:  %s\n  Shares:    %d accepted of %d\n", formatHashrate(s.Stats.Hashrate), s.Stats.SharesGood, s.Stats.SharesTotal)
 	return nil
 }
 
