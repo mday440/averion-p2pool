@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -110,4 +111,24 @@ func copyFile(t *testing.T, from, to string) {
 	w, _ := os.OpenFile(to, os.O_CREATE|os.O_WRONLY, 0o755)
 	io.Copy(w, r)
 	w.Close()
+}
+
+// A program that exits when its input ends (like monerod on Windows) must
+// keep running when KeepStdinOpen is set.
+func TestKeepStdinOpen(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		p := New(fmt.Sprintf("stdin-%v", keep))
+		p.StopTimeout = time.Second
+		p.KeepStdinOpen = keep
+		p.Start("/bin/sh", []string{"-c", "read x; echo input-ended"}, "")
+		time.Sleep(1500 * time.Millisecond)
+		ended := strings.Contains(strings.Join(p.Status(100).Log, "\n"), "input-ended")
+		p.Stop()
+		if keep && ended {
+			t.Error("input ended although KeepStdinOpen was set")
+		}
+		if !keep && !ended {
+			t.Error("test program didn't behave as expected without KeepStdinOpen")
+		}
+	}
 }

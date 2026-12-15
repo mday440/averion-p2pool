@@ -11,6 +11,9 @@ package live
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -20,6 +23,7 @@ import (
 	"github.com/mday440/averion-p2pool/internal/config"
 	"github.com/mday440/averion-p2pool/internal/fetch"
 	"github.com/mday440/averion-p2pool/internal/host"
+	"github.com/mday440/averion-p2pool/internal/proc"
 	"github.com/mday440/averion-p2pool/internal/xmrig"
 )
 
@@ -75,6 +79,41 @@ func TestRealPrograms(t *testing.T) {
 	t.Run("monerod", func(t *testing.T) {
 		exe := install(t, tools, fetch.Monerod)
 		requireFlags(t, "monerod", helpText(t, exe), host.MonerodArgs("x", true))
+
+		// Run the real node exactly as the app does and require that it
+		// stays up and answers. (On Windows it used to exit at once.)
+		data := filepath.Join(t.TempDir(), "monero")
+		os.MkdirAll(data, 0o755)
+		node := proc.New("monerod")
+		node.KeepStdinOpen = true
+		node.StopTimeout = 60 * time.Second
+		node.Start(exe, host.MonerodArgs(data, true), data)
+		defer func() {
+			http.Post("http://127.0.0.1:18081/stop_daemon", "application/json", strings.NewReader("{}"))
+			node.Stop()
+		}()
+		var ok bool
+		for end := time.Now().Add(90 * time.Second); time.Now().Before(end) && !ok; time.Sleep(2 * time.Second) {
+			resp, err := http.Post("http://127.0.0.1:18081/json_rpc", "application/json",
+				strings.NewReader(`{"jsonrpc":"2.0","id":"0","method":"get_info"}`))
+			if err == nil {
+				var r struct {
+					Result struct {
+						Height int `json:"height"`
+					} `json:"result"`
+				}
+				ok = json.NewDecoder(resp.Body).Decode(&r) == nil && r.Result.Height > 0
+				resp.Body.Close()
+			}
+		}
+		if !ok {
+			t.Fatalf("monerod didn't stay up and answer get_info. Last output: %s", node.LastOutput())
+		}
+		time.Sleep(10 * time.Second)
+		if st := node.Status(0); st.State != proc.Running || st.Restarts > 0 {
+			t.Fatalf("monerod stopped after starting (%s, %d restarts). Last output: %s", st.State, st.Restarts, node.LastOutput())
+		}
+		t.Log("monerod runs and answers get_info")
 	})
 
 	t.Run("p2pool", func(t *testing.T) {

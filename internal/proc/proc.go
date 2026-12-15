@@ -5,6 +5,7 @@ package proc
 import (
 	"bufio"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -25,6 +26,10 @@ type Proc struct {
 	Name string
 	// StopTimeout is how long Stop waits before killing (default 15s).
 	StopTimeout time.Duration
+	// KeepStdinOpen gives the program an input that stays open but never
+	// sends anything. monerod on Windows reads typed commands and exits as
+	// soon as its input ends, and has no option to turn that off.
+	KeepStdinOpen bool
 
 	mu       sync.Mutex
 	path     string
@@ -114,16 +119,28 @@ func (p *Proc) loop(gen int) {
 		prepare(cmd)
 		pr, pw := io.Pipe()
 		cmd.Stdout, cmd.Stderr = pw, pw
+		var stdinW *os.File
+		if p.KeepStdinOpen {
+			if r, w, perr := os.Pipe(); perr == nil {
+				cmd.Stdin, stdinW = r, w
+			}
+		}
 		p.state = Starting
 		p.mu.Unlock()
 
 		go p.capture(pr)
 		err := cmd.Start()
+		if r, ok := cmd.Stdin.(*os.File); ok && stdinW != nil {
+			r.Close() // the child has its own copy; we keep only the write end
+		}
 		if err == nil && testHookAfterStart != nil {
 			testHookAfterStart(p)
 		}
 		p.mu.Lock()
 		if err != nil {
+			if stdinW != nil {
+				stdinW.Close()
+			}
 			p.addLocked("[averion] could not start: " + err.Error())
 			p.state = Crashed
 			p.mu.Unlock()
@@ -142,6 +159,9 @@ func (p *Proc) loop(gen int) {
 			}
 			p.mu.Unlock()
 			err = cmd.Wait()
+			if stdinW != nil {
+				stdinW.Close()
+			}
 			clearPID(p.Name)
 			pw.Close()
 			close(done)
@@ -218,6 +238,22 @@ func (p *Proc) Status(withLog int) Status {
 		s.Log = append([]string{}, p.lines[len(p.lines)-n:]...)
 	}
 	return s
+}
+
+// LastOutput returns the program's most recent output line (not Averion's own notes).
+func (p *Proc) LastOutput() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := len(p.lines) - 1; i >= 0; i-- {
+		l := strings.TrimSpace(p.lines[i])
+		if len(l) > 9 {
+			l = strings.TrimSpace(l[9:]) // drop our "15:04:05 " time
+		}
+		if l != "" && !strings.HasPrefix(l, "[averion]") {
+			return l
+		}
+	}
+	return ""
 }
 
 func stripANSI(s string) string {

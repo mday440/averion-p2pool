@@ -175,6 +175,7 @@ func New(store *config.Store) (*Host, error) {
 		minerTok: config.NewToken(),
 	}
 	h.node.StopTimeout = 90 * time.Second
+	h.node.KeepStdinOpen = true
 	h.pool.StopTimeout = 5 * time.Second
 	h.miner.StopTimeout = 5 * time.Second
 	return h, nil
@@ -568,6 +569,16 @@ func (h *Host) State(logLines int) State {
 	}
 	h.mu.Lock()
 	s.Phase, s.Error = h.phase, h.phaseErr
+	if s.Error == "" && running {
+		// A program that keeps stopping means mining isn't really happening;
+		// say so rather than showing "Mining".
+		for _, p := range []*proc.Proc{h.node, h.pool, h.miner} {
+			if st := p.Status(0); st.Restarts >= 3 && (st.State == proc.Crashed || st.Uptime < 30) {
+				s.Error = fmt.Sprintf("%s keeps stopping and restarting (%d times). Its last message: %s. See its tab under Logs.", st.Name, st.Restarts, p.LastOutput())
+				break
+			}
+		}
+	}
 	if s.Error == "" && running {
 		// An antivirus can remove a program after it started; it then can't
 		// restart. Explain instead of leaving it failing quietly.
