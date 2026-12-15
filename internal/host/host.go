@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -345,7 +346,6 @@ func (h *Host) start(c config.Host) error {
 func MonerodArgs(data string, prune bool) []string {
 	args := []string{
 		"--data-dir", data,
-		"--non-interactive",
 		"--rpc-bind-ip", "127.0.0.1", "--rpc-bind-port", "18081",
 		"--zmq-pub", "tcp://127.0.0.1:18083",
 		"--disable-dns-checkpoints", "--enable-dns-blocklist",
@@ -353,6 +353,11 @@ func MonerodArgs(data string, prune bool) []string {
 	}
 	if prune {
 		args = append(args, "--prune-blockchain", "--sync-pruned-blocks")
+	}
+	if runtime.GOOS != "windows" {
+		// monerod only has this option on Linux and macOS; on Windows it
+		// refuses to start if given it. Its input is empty either way.
+		args = append(args, "--non-interactive")
 	}
 	return args
 }
