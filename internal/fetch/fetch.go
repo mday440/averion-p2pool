@@ -87,6 +87,9 @@ func Ensure(dir string, t Tool, logf func(string, ...any)) (string, error) {
 // replaces any installed copy. The old copy stays in place until the new one
 // is fully unpacked, so a failure never leaves a half-installed program.
 func Install(dir string, t Tool, logf func(string, ...any)) (string, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
 	url, hashURL, sums, err := urls(t)
 	if err != nil {
 		return "", fmt.Errorf("%s: finding download: %w", t, err)
