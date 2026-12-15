@@ -320,17 +320,7 @@ func (h *Host) start(c config.Host) error {
 	if c.NodeMode == "local" {
 		data := filepath.Join(h.dir, "monero")
 		os.MkdirAll(data, 0o755)
-		args := []string{
-			"--data-dir", data,
-			"--non-interactive",
-			"--rpc-bind-ip", "127.0.0.1", "--rpc-bind-port", "18081",
-			"--zmq-pub", "tcp://127.0.0.1:18083",
-			"--disable-dns-checkpoints", "--enable-dns-blocklist",
-			"--out-peers", "32", "--in-peers", "64",
-		}
-		if c.Prune {
-			args = append(args, "--prune-blockchain", "--sync-pruned-blocks")
-		}
+		args := MonerodArgs(data, c.Prune)
 		h.node.Start(paths[fetch.Monerod], args, data)
 	} else {
 		rpcHost, rpcPort, zmqPort = strings.TrimSpace(c.RemoteHost), c.RemoteRPC, c.RemoteZMQ
@@ -338,21 +328,7 @@ func (h *Host) start(c config.Host) error {
 
 	pdata := filepath.Join(h.dir, "p2pool")
 	os.MkdirAll(filepath.Join(pdata, "api"), 0o755)
-	pargs := []string{
-		"--wallet", c.Wallet,
-		"--host", rpcHost,
-		"--rpc-port", strconv.Itoa(rpcPort),
-		"--zmq-port", strconv.Itoa(zmqPort),
-		"--stratum", "0.0.0.0:" + strconv.Itoa(c.StratumPort),
-		"--data-api", filepath.Join(pdata, "api"),
-		"--local-api",
-		"--no-color",
-	}
-	if c.Sidechain == "mini" {
-		pargs = append(pargs, "--mini")
-	} else if c.Sidechain == "nano" {
-		pargs = append(pargs, "--nano")
-	}
+	pargs := P2PoolArgs(c, rpcHost, rpcPort, zmqPort, pdata)
 	h.pool.Start(paths[fetch.P2Pool], pargs, pdata)
 
 	if c.MineOnHost {
@@ -363,6 +339,44 @@ func (h *Host) start(c config.Host) error {
 	}
 	h.logf("services started (sidechain: %s, node: %s)", c.Sidechain, c.NodeMode)
 	return nil
+}
+
+// MonerodArgs is the node's command line.
+func MonerodArgs(data string, prune bool) []string {
+	args := []string{
+		"--data-dir", data,
+		"--non-interactive",
+		"--rpc-bind-ip", "127.0.0.1", "--rpc-bind-port", "18081",
+		"--zmq-pub", "tcp://127.0.0.1:18083",
+		"--disable-dns-checkpoints", "--enable-dns-blocklist",
+		"--out-peers", "32", "--in-peers", "64",
+	}
+	if prune {
+		args = append(args, "--prune-blockchain", "--sync-pruned-blocks")
+	}
+	return args
+}
+
+// P2PoolArgs is P2Pool's command line.
+func P2PoolArgs(c config.Host, rpcHost string, rpcPort, zmqPort int, data string) []string {
+	args := []string{
+		"--wallet", c.Wallet,
+		"--host", rpcHost,
+		"--rpc-port", strconv.Itoa(rpcPort),
+		"--zmq-port", strconv.Itoa(zmqPort),
+		"--stratum", "0.0.0.0:" + strconv.Itoa(c.StratumPort),
+		"--data-dir", data,
+		"--data-api", filepath.Join(data, "api"),
+		"--local-api",
+		"--no-color",
+	}
+	switch c.Sidechain {
+	case "mini":
+		args = append(args, "--mini")
+	case "nano":
+		args = append(args, "--nano")
+	}
+	return args
 }
 
 // checkLocalNode refuses to start a second node next to one that's already

@@ -87,7 +87,7 @@ func Ensure(dir string, t Tool, logf func(string, ...any)) (string, error) {
 // replaces any installed copy. The old copy stays in place until the new one
 // is fully unpacked, so a failure never leaves a half-installed program.
 func Install(dir string, t Tool, logf func(string, ...any)) (string, error) {
-	url, hashURL, err := urls(t)
+	url, hashURL, sums, err := urls(t)
 	if err != nil {
 		return "", fmt.Errorf("%s: finding download: %w", t, err)
 	}
@@ -98,9 +98,10 @@ func Install(dir string, t Tool, logf func(string, ...any)) (string, error) {
 	}
 	defer os.Remove(archive)
 
-	sums, err := getText(hashURL)
-	if err != nil {
-		return "", fmt.Errorf("%s: fetching checksums: %w", t, err)
+	if sums == "" {
+		if sums, err = getText(hashURL); err != nil {
+			return "", fmt.Errorf("%s: fetching checksums: %w", t, err)
+		}
 	}
 	want, err := FindHash(sums, finalName)
 	if err != nil {
@@ -181,7 +182,7 @@ func Latest(t Tool) (string, error) {
 		}
 		return path.Base(resp.Request.URL.Path), nil
 	default:
-		u, _, err := urls(t)
+		u, _, _, err := urls(t)
 		if err != nil {
 			return "", err
 		}
@@ -189,16 +190,23 @@ func Latest(t Tool) (string, error) {
 	}
 }
 
-func urls(t Tool) (string, string, error) {
+// urls returns the download URL and either a checksum-file URL or the
+// checksum text itself.
+func urls(t Tool) (url, sumsURL, sumsText string, err error) {
 	switch t {
 	case Monerod:
-		return moneroURLs()
+		u, h, err := moneroURLs()
+		return u, h, "", err
 	case P2Pool:
-		return githubURLs("SChernykh/p2pool", p2poolAsset())
+		return githubRelease("SChernykh/p2pool", p2poolAsset())
 	case XMRig:
-		return githubURLs("xmrig/xmrig", xmrigAsset())
+		a := xmrigAsset()
+		if a == nil {
+			return "", "", "", fmt.Errorf("XMRig has no official build for %s/%s", runtime.GOOS, runtime.GOARCH)
+		}
+		return githubRelease("xmrig/xmrig", a)
 	}
-	return "", "", fmt.Errorf("unknown tool %q", t)
+	return "", "", "", fmt.Errorf("unknown tool %q", t)
 }
 
 // Limits that keep a broken or hostile download from filling the disk.
@@ -212,7 +220,7 @@ var (
 func officialHost(host string) bool {
 	switch strings.ToLower(host) {
 	case "api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
-		"downloads.getmonero.org", "dlsrc.getmonero.org", "www.getmonero.org", "getmonero.org":
+		"downloads.getmonero.org", "dlsrc.getmonero.org", "web.getmonero.org", "www.getmonero.org", "getmonero.org":
 		return true
 	}
 	return false
@@ -250,14 +258,17 @@ func p2poolAsset() *regexp.Regexp {
 func xmrigAsset() *regexp.Regexp {
 	switch runtime.GOOS + "/" + runtime.GOARCH {
 	case "windows/amd64":
-		return regexp.MustCompile(`msvc-win64\.zip$`)
+		return regexp.MustCompile(`-windows-x64\.zip$`) // not the -windows-gcc-x64 build
+	case "windows/arm64":
+		return regexp.MustCompile(`-windows-arm64\.zip$`)
 	case "darwin/arm64":
-		return regexp.MustCompile(`macos-arm64\.tar\.gz$`)
+		return regexp.MustCompile(`-macos-arm64\.tar\.gz$`)
 	case "darwin/amd64":
-		return regexp.MustCompile(`macos-x64\.tar\.gz$`)
-	default:
-		return regexp.MustCompile(`linux-static-x64\.tar\.gz$`)
+		return regexp.MustCompile(`-macos-x64\.tar\.gz$`)
+	case "linux/amd64":
+		return regexp.MustCompile(`-linux-static-x64\.tar\.gz$`)
 	}
+	return nil // XMRig publishes no official build for this system
 }
 
 func moneroURLs() (string, string, error) {
@@ -273,6 +284,7 @@ func moneroURLs() (string, string, error) {
 
 type ghRelease struct {
 	TagName string `json:"tag_name"`
+	Body    string `json:"body"`
 	Assets  []struct {
 		Name string `json:"name"`
 		URL  string `json:"browser_download_url"`
@@ -282,30 +294,41 @@ type ghRelease struct {
 var sumsName = regexp.MustCompile(`(?i)(sha256|sums|checksum)`)
 
 func githubURLs(repo string, asset *regexp.Regexp) (string, string, error) {
+	u, sums, _, err := githubRelease(repo, asset)
+	return u, sums, err
+}
+
+// githubRelease finds the asset for this computer and where its checksums are:
+// a checksum file in the release, or else a checksum list in the release notes
+// (both come from the publisher's own release over HTTPS).
+func githubRelease(repo string, asset *regexp.Regexp) (url, sumsURL, sumsText string, err error) {
 	body, err := getText(GitHubAPI + "/repos/" + repo + "/releases/latest")
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	var rel ghRelease
 	if err := json.Unmarshal([]byte(body), &rel); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	var url, sums string
+	var name string
 	for _, a := range rel.Assets {
 		switch {
 		case asset.MatchString(a.Name):
-			url = a.URL
+			url, name = a.URL, a.Name
 		case sumsName.MatchString(a.Name) && !strings.HasSuffix(a.Name, ".sig"):
-			sums = a.URL
+			sumsURL = a.URL
 		}
 	}
 	if url == "" {
-		return "", "", fmt.Errorf("release %s has no asset for this computer", rel.TagName)
+		return "", "", "", fmt.Errorf("release %s has no download for this computer", rel.TagName)
 	}
-	if sums == "" {
-		return "", "", fmt.Errorf("release %s has no checksum file; refusing to install unverified", rel.TagName)
+	if sumsURL == "" {
+		if _, err := FindHash(rel.Body, name); err != nil {
+			return "", "", "", fmt.Errorf("release %s has no checksums; refusing to install unverified", rel.TagName)
+		}
+		sumsText = rel.Body
 	}
-	return url, sums, nil
+	return url, sumsURL, sumsText, nil
 }
 
 var hex64 = regexp.MustCompile(`(?i)\b[0-9a-f]{64}\b`)

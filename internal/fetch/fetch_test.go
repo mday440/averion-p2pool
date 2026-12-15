@@ -7,11 +7,13 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -181,5 +183,46 @@ func TestArchiveNameFromRedirects(t *testing.T) {
 		if got := archiveName(resp); got != want {
 			t.Errorf("%s: got %q, want %q", u, got, want)
 		}
+	}
+}
+
+func TestChecksumsInReleaseNotes(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("asset name below is for linux/amd64")
+	}
+	asset := "xmrig-9.9.9-linux-static-x64.tar.gz"
+	archive := tgz(t, map[string]string{"xmrig-9.9.9/xmrig": "fake"})
+	sum := sha256.Sum256(archive)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/xmrig/xmrig/releases/latest":
+			notes := fmt.Sprintf("# Changes\n```\nSHA256SUMS\n%s  %s\n```", hex.EncodeToString(sum[:]), asset)
+			b, _ := json.Marshal(map[string]any{"tag_name": "v9.9.9", "body": notes, "assets": []map[string]string{
+				{"name": asset, "browser_download_url": srv.URL + "/dl/" + asset},
+				{"name": "xmrig-9.9.9-windows-gcc-x64.zip", "browser_download_url": srv.URL + "/dl/gcc.zip"},
+			}})
+			w.Write(b)
+		case "/dl/" + asset:
+			w.Write(archive)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	GitHubAPI = srv.URL
+	AllowAnyHost = true
+	defer func() { AllowAnyHost = false }()
+	if _, err := Install(t.TempDir(), XMRig, func(string, ...any) {}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestXMRigWindowsAssetName(t *testing.T) {
+	// Current XMRig releases name the Windows build like this; the gcc build
+	// is a different file and must not be picked.
+	re := regexp.MustCompile(`-windows-x64\.zip$`)
+	if !re.MatchString("xmrig-6.26.0-windows-x64.zip") || re.MatchString("xmrig-6.26.0-windows-gcc-x64.zip") {
+		t.Fatal("pattern doesn't match XMRig's current Windows file name")
 	}
 }
