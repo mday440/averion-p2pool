@@ -1,0 +1,37 @@
+name: pi-script
+
+# Runs scripts/install-pi-worker.sh end to end on a 64-bit ARM Linux machine
+# (like a Raspberry Pi with Raspberry Pi OS 64-bit): builds Averion P2Pool and
+# XMRig from source, installs the service, and checks the worker runs.
+on:
+  push:
+    branches: [main]
+    paths: ["scripts/install-pi-worker.sh", ".github/workflows/pi-script.yml", "cmd/**", "internal/**"]
+  schedule:
+    - cron: "41 10 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Run the install script (no pairing code: not interactive)
+        run: bash scripts/install-pi-worker.sh < /dev/null
+      - name: Worker service runs and answers
+        run: |
+          sleep 10
+          systemctl is-active averion-worker
+          averion-p2pool status | tee status.txt
+          grep -q "Not paired" status.txt
+          test -x "$HOME/.config/AverionP2Pool/tools/xmrig/xmrig"
+          "$HOME/.config/AverionP2Pool/tools/xmrig/xmrig" --version
+      - name: Uninstall
+        run: |
+          bash scripts/install-pi-worker.sh --uninstall
+          ! systemctl is-active averion-worker
