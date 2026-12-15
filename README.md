@@ -6,6 +6,8 @@ computers** at it, with one dashboard to start, stop and watch every machine.
 - **Self-custodial:** P2Pool pays your own wallet directly. Averion P2Pool never holds coins and takes no fee.
 - **Decentralized:** mines on [P2Pool](https://github.com/SChernykh/p2pool) instead of a centralized pool.
 - **Verified downloads:** fetches the official Monero, P2Pool and XMRig releases and checks each against its publisher's SHA-256 checksum before running it.
+- **Easy pairing:** workers find the host on your home network and join with a short code like `AV-7K3Q-M9TX`.
+- **Fleet rules:** set once on the host: only mine during off-peak hours, pause laptops on battery, only mine when nobody is using the computer, limit CPU threads. Override them per machine.
 - **Free and open source:** MIT licensed.
 
 > Status: early development (Milestone 1). Tested end to end with stand-in
@@ -24,16 +26,19 @@ computers** at it, with one dashboard to start, stop and watch every machine.
   or main sidechain) and optionally XMRig on the same computer.
 - **Workers** run XMRig pointed at the host's P2Pool and check in every 15
   seconds with their hashrate. The host can pause or resume each one.
-- Workers prove they belong to your fleet with a **fleet token** shown on the
-  host dashboard.
+- Workers join with a **pairing code** from the host dashboard (valid 10
+  minutes), which gives them the fleet's private token.
+- **Fleet rules** are enforced on each worker, which re-checks them every few
+  seconds, so mining stops quickly when someone sits down at the computer.
+  Idle detection works on Windows and macOS; on Linux the idle rule is skipped.
 
 ## Quick start
 
 1. On your main computer, install and choose **Host**. The dashboard opens in your browser.
 2. Paste your Monero **primary** address (starts with `4`), pick a sidechain, and click **Start mining**.
    The first run downloads the node and syncs the blockchain, which can take a day or more.
-3. On each other computer, install and choose **Worker**, then enter the host's address,
-   fleet port and fleet token from the host's **Add a machine** box.
+3. On the host dashboard click **Create pairing code**. On each other computer, install and
+   choose **Worker**; it finds the host on your network. Pick it and type the code.
 
 Workers on other networks should connect through a VPN such as Tailscale or
 WireGuard. Don't forward these ports on your router.
@@ -57,6 +62,7 @@ on macOS, `~/.config/AverionP2Pool` on Linux), or in `$AVERION_P2POOL_HOME` if s
 | 18990 | host, 127.0.0.1 only | dashboard |
 | 18991 | host, LAN/VPN | worker check-ins (needs fleet token) |
 | 3333 | host, LAN/VPN | P2Pool stratum (workers mine here) |
+| 18994/udp | host, LAN | answers worker discovery broadcasts |
 | 18992 | worker, 127.0.0.1 only | worker status page |
 
 ## Antivirus and code signing

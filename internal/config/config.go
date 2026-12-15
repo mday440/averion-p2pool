@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/mday440/averion-p2pool/internal/rules"
 )
 
 // Host settings, used on the machine that runs the node and P2Pool.
@@ -28,6 +30,11 @@ type Host struct {
 	DashboardPort int    `json:"dashboard_port"` // local-only dashboard
 	FleetPort     int    `json:"fleet_port"`     // worker check-in API
 	FleetToken    string `json:"fleet_token"`
+
+	// Fleet rules, set on the dashboard. Machines without their own rules
+	// use DefaultRules.
+	DefaultRules rules.Rules            `json:"default_rules"`
+	MachineRules map[string]rules.Rules `json:"machine_rules,omitempty"`
 }
 
 // Worker settings, used on every other machine.

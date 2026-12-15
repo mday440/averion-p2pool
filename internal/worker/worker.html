@@ -14,16 +14,21 @@
   h2 { font-size:13px; text-transform:uppercase; letter-spacing:.6px; color:var(--muted); margin:0 0 10px; }
   label { display:block; font-size:12px; color:var(--muted); margin:10px 0 4px; }
   input { width:100%; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:8px 10px; font:inherit; }
-  .row { display:grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  input.code { font: 600 20px ui-monospace, Menlo, monospace; letter-spacing: 2px; text-transform: uppercase; }
+  .row { display:grid; grid-template-columns: 2fr 1fr; gap: 12px; }
   button { background:var(--line); color:var(--text); border:0; border-radius:6px; padding:8px 14px; font:inherit; font-weight:600; cursor:pointer; }
   button.primary { background: var(--accent); color:#fff; }
   .big { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; }
   .muted { color: var(--muted); }
   .status { display:flex; align-items:center; gap:14px; }
-  .dot { width:10px; height:10px; border-radius:50%; background:var(--muted); }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--muted); flex: none; }
   .dot.on { background:var(--ok); } .dot.wait { background:var(--warn); } .dot.off { background:var(--bad); }
   .msg { min-height: 18px; margin-top: 8px; font-size: 13px; } .err { color: var(--bad); } .good { color: var(--ok); }
+  .host { display:flex; justify-content:space-between; align-items:center; padding:10px 12px; border:1px solid var(--line); border-radius:8px; margin-top:8px; cursor:pointer; }
+  .host.sel { border-color: var(--accent); }
+  .tag { display:inline-block; background:var(--line); border-radius:4px; padding:1px 6px; font-size:11px; color:var(--muted); margin-right:4px; }
   pre { background:#0a0c10; border-radius:8px; padding:10px; height:200px; overflow:auto; margin:0; font:12px ui-monospace,Menlo,monospace; white-space:pre-wrap; word-break:break-all; color:#c9d1d9; }
+  .hidden { display:none !important; }
 </style>
 </head>
 <body>
@@ -35,69 +40,108 @@
       <div style="flex:1"><b id="state">—</b><div class="muted" id="detail"></div></div>
       <div class="big" id="hr">0 H/s</div>
     </div>
+    <div id="rulesLine" class="muted" style="margin-top:10px;font-size:12px"></div>
     <div style="margin-top:12px"><button id="pauseBtn">Pause on this computer</button></div>
   </section>
-  <section>
-    <h2>Connect to your host</h2>
-    <p class="muted" style="margin-top:0">Copy these from the "Add a machine" box on the host's dashboard.</p>
-    <label for="name">Name for this computer</label><input id="name">
+
+  <section id="pairSection">
+    <h2 id="pairTitle">Join your host</h2>
+    <div id="pairedNote" class="hidden"><span class="muted" id="pairedText"></span> <button id="repair" style="margin-left:8px">Pair with a different host</button></div>
+    <div id="pairForm">
+    <p class="muted" style="margin-top:0">On the host computer's dashboard, click <b>Create pairing code</b>.</p>
+    <div id="hosts"><span class="muted">Looking for hosts on your network…</span></div>
+    <div style="margin-top:8px"><button id="rescan">Search again</button></div>
     <div class="row">
-      <div><label for="hostAddr">Host address</label><input id="hostAddr" placeholder="192.168.1.10 or 100.x.y.z" spellcheck="false"></div>
-      <div><label for="fleetPort">Fleet port</label><input id="fleetPort" type="number"></div>
+      <div><label for="hostAddr">Host address (filled in when you pick one above; type a VPN address for other networks)</label><input id="hostAddr" spellcheck="false"></div>
+      <div><label for="fleetPort">Fleet port</label><input id="fleetPort" type="number" value="18991"></div>
     </div>
-    <label for="token">Fleet token</label><input id="token" spellcheck="false" autocomplete="off">
-    <label for="threads">CPU threads (0 = automatic)</label><input id="threads" type="number" min="0">
-    <div style="margin-top:14px"><button class="primary" id="save">Save and connect</button></div>
+    <label for="code">Pairing code</label><input id="code" class="code" placeholder="AV-XXXX-XXXX" autocomplete="off" spellcheck="false">
+    <label for="name">Name for this computer</label><input id="name">
+    <div style="margin-top:14px"><button class="primary" id="pair">Pair</button></div>
+    </div>
     <div class="msg" id="msg"></div>
   </section>
+
   <section><h2>XMRig log</h2><pre id="log"></pre></section>
   <p class="muted" style="font-size:12px;text-align:center">Averion P2Pool <span id="ver"></span> · MIT licensed</p>
 </main>
 <script>
 const $ = id => document.getElementById(id);
-let paused = false;
+let paused = false, paired = false, namesLoaded = false;
 function hr(h) { if (!h) return '0 H/s'; if (h >= 1e3) return (h/1e3).toFixed(2)+' kH/s'; return h.toFixed(0)+' H/s'; }
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 async function post(path, body) {
   const r = await fetch(path, { method:'POST', headers:{'Content-Type':'application/json','X-Averion':'1'}, body: JSON.stringify(body||{}) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
-async function loadSettings() {
-  const s = await (await fetch('/api/settings')).json();
-  $('name').value = s.name || ''; $('hostAddr').value = s.host_addr || '';
-  $('fleetPort').value = s.fleet_port || 18991; $('token').value = s.fleet_token || '';
-  $('threads').value = s.threads || 0;
+async function scan() {
+  $('hosts').innerHTML = '<span class="muted">Looking for hosts on your network…</span>';
+  const list = await (await fetch('/api/discover')).json().catch(() => []);
+  if (!list || !list.length) {
+    $('hosts').innerHTML = '<span class="muted">No host found on this network. Make sure Averion P2Pool is running on the host, or type its address below.</span>';
+    return;
+  }
+  $('hosts').innerHTML = list.map(h => `<div class="host" data-addr="${esc(h.addr)}" data-port="${h.fleet_port}">
+    <div><b>${esc(h.name)}</b> <span class="muted">${esc(h.addr)}</span></div><span class="tag">${esc(h.version)}</span></div>`).join('');
+  if (list.length === 1) pick($('hosts').firstElementChild);
 }
-$('save').onclick = async () => {
+function pick(el) {
+  [...$('hosts').children].forEach(x => x.classList.toggle('sel', x === el));
+  $('hostAddr').value = el.dataset.addr; $('fleetPort').value = el.dataset.port;
+  $('code').focus();
+}
+$('hosts').onclick = e => { const h = e.target.closest('.host'); if (h) pick(h); };
+$('rescan').onclick = scan;
+$('repair').onclick = () => { $('pairForm').classList.remove('hidden'); $('pairedNote').classList.add('hidden'); scan(); };
+$('pair').onclick = async () => {
   const m = $('msg');
   try {
-    await post('/api/settings', { name: $('name').value, host_addr: $('hostAddr').value, fleet_port: +$('fleetPort').value,
-      fleet_token: $('token').value, threads: +$('threads').value || 0 });
-    m.textContent = 'Saved. Connecting…'; m.className = 'msg good';
-    loadSettings();
+    await post('/api/pair', { host_addr: $('hostAddr').value, fleet_port: +$('fleetPort').value, code: $('code').value, name: $('name').value });
+    m.textContent = 'Paired. Connecting…'; m.className = 'msg good'; $('code').value = '';
+    refresh();
   } catch (e) { m.textContent = e.message; m.className = 'msg err'; }
 };
 $('pauseBtn').onclick = async () => { await post(paused ? '/api/resume' : '/api/pause'); refresh(); };
+
+function rulesText(r) {
+  const t = [];
+  if (r.schedule_on) t.push(`mines ${r.start}–${r.end}`);
+  if (r.pause_on_battery) t.push('pauses on battery');
+  if (r.idle_only) t.push(`only when idle ${r.idle_minutes} min`);
+  if (r.threads) t.push(`${r.threads} threads`);
+  return t.length ? 'Rules from your host: ' + t.join(' · ') : '';
+}
 async function refresh() {
   const s = await (await fetch('/api/status')).json().catch(() => null);
   if (!s) return;
   paused = s.paused;
   $('ver').textContent = s.version;
+  if (!namesLoaded) { $('name').value = s.name || ''; namesLoaded = true; }
+  if (paired !== s.paired) {
+    paired = s.paired;
+    $('pairTitle').textContent = paired ? 'Host' : 'Join your host';
+    $('pairedNote').classList.toggle('hidden', !paired);
+    $('pairForm').classList.toggle('hidden', paired);
+    if (!paired) scan();
+  }
+  $('pairedText').textContent = `Paired with ${s.host}`;
   $('pauseBtn').textContent = paused ? 'Resume mining' : 'Pause on this computer';
   let state, dot, detail = '';
-  if (s.error) { state = 'Needs attention'; dot = 'off'; detail = s.error; }
-  else if (paused) { state = 'Paused'; dot = 'wait'; detail = 'Paused on this computer'; }
-  else if (!s.host_ok) { state = 'Not connected'; dot = 'off'; detail = s.message || 'Enter your host details below'; }
+  if (!s.paired) { state = 'Not paired'; dot = 'off'; detail = 'Pair with your host below'; }
+  else if (s.error) { state = 'Needs attention'; dot = 'off'; detail = s.error; }
+  else if (!s.host_ok) { state = 'Not connected'; dot = 'off'; detail = s.waiting || "Can't reach the host"; }
   else if (s.mining) { state = 'Mining'; dot = 'on'; detail = `Into ${s.host} · shares ${s.stats.shares_good}/${s.stats.shares_total}`; }
-  else { state = 'Waiting'; dot = 'wait'; detail = s.message || 'Waiting for the host'; }
+  else { state = 'Waiting'; dot = 'wait'; detail = s.waiting ? s.waiting[0].toUpperCase() + s.waiting.slice(1) : 'Waiting for the host'; }
   $('state').textContent = state; $('detail').textContent = detail; $('dot').className = 'dot ' + dot;
   $('hr').textContent = hr(s.stats.hashrate);
+  $('rulesLine').textContent = rulesText(s.rules || {});
   const l = $('log'); const end = l.scrollTop + l.clientHeight >= l.scrollHeight - 20;
   l.textContent = (s.log || []).join('\n') || '(XMRig not running)';
   if (end) l.scrollTop = l.scrollHeight;
 }
-loadSettings(); refresh(); setInterval(refresh, 3000);
+refresh(); setInterval(refresh, 3000);
 </script>
 </body>
 </html>

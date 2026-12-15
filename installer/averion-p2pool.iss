@@ -52,11 +52,13 @@ Name: "{userstartup}\Averion P2Pool"; Filename: "{app}\averion-p2pool.exe"; Para
 [Run]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Averion P2Pool fleet"" dir=in action=allow protocol=TCP localport=18991 profile=private"; Flags: runhidden; Tasks: firewall
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Averion P2Pool stratum"" dir=in action=allow protocol=TCP localport=3333 profile=private"; Flags: runhidden; Tasks: firewall
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Averion P2Pool discovery"" dir=in action=allow protocol=UDP localport=18994 profile=private"; Flags: runhidden; Tasks: firewall
 Filename: "{app}\averion-p2pool.exe"; Parameters: "{code:ModeArg}"; Description: "Open Averion P2Pool now"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Averion P2Pool fleet"""; Flags: runhidden; RunOnceId: "fwfleet"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Averion P2Pool stratum"""; Flags: runhidden; RunOnceId: "fwstratum"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Averion P2Pool discovery"""; Flags: runhidden; RunOnceId: "fwdiscovery"
 
 [Code]
 function ModeArg(Param: String): String;

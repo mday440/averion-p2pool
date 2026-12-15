@@ -1,10 +1,9 @@
 // Package worker runs XMRig on a fleet machine, pointed at the host's P2Pool,
-// and checks in with the host so the dashboard can show and control it.
+// checks in with the host, and enforces the fleet rules set on the host.
 package worker
 
 import (
 	"bytes"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,15 +20,25 @@ import (
 	"github.com/mday440/averion-p2pool/internal/config"
 	"github.com/mday440/averion-p2pool/internal/fetch"
 	"github.com/mday440/averion-p2pool/internal/proc"
+	"github.com/mday440/averion-p2pool/internal/rules"
+	"github.com/mday440/averion-p2pool/internal/sysinfo"
 	"github.com/mday440/averion-p2pool/internal/xmrig"
 )
 
 var Version = "dev"
 
-// CheckinEvery is how often the worker reports to the host.
-var CheckinEvery = 15 * time.Second
+// CheckinEvery is how often the worker reports to the host; RuleCheckEvery is
+// how often it re-checks the rules locally (so it stops quickly when someone
+// starts using the computer).
+var (
+	CheckinEvery   = 15 * time.Second
+	RuleCheckEvery = 3 * time.Second
+)
 
 const apiPort = 18993 // XMRig's local stats API on worker machines
+
+// Probe reads battery and idle state; replaceable in tests.
+var Probe = sysinfo.Read
 
 type Agent struct {
 	store *config.Store
@@ -38,14 +47,21 @@ type Agent struct {
 	miner *proc.Proc
 	tok   string
 
-	mu         sync.Mutex
-	localPause bool
-	hostOK     bool
-	hostMsg    string
-	lastErr    string
-	target     string // host:stratum xmrig is pointed at
-	stats      xmrig.Stats
-	installing bool
+	mu          sync.Mutex
+	localPause  bool
+	hostOK      bool
+	hostMine    bool
+	hostMsg     string
+	stratumPort int
+	policy      rules.Rules
+	waiting     string
+	lastErr     string
+	target      string // host:stratum XMRig is pointed at
+	threads     int    // threads XMRig was started with
+	stats       xmrig.Stats
+	machine     rules.Machine
+	installing  bool
+	soon        chan struct{} // report to the host now (state changed)
 }
 
 func New(store *config.Store) (*Agent, error) {
@@ -53,8 +69,9 @@ func New(store *config.Store) (*Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &Agent{store: store, dir: dir, miner: proc.New("xmrig"), tok: config.NewToken()}
+	a := &Agent{store: store, dir: dir, miner: proc.New("xmrig"), tok: config.NewToken(), soon: make(chan struct{}, 1)}
 	a.miner.StopTimeout = 5 * time.Second
+	a.machine.IdleSecs = -1
 	a.id, err = loadID(dir)
 	return a, err
 }
@@ -70,14 +87,11 @@ func loadID(dir string) (string, error) {
 
 // Validate checks the worker settings.
 func Validate(w config.Worker) error {
-	if strings.TrimSpace(w.HostAddr) == "" {
-		return errors.New("enter the host computer's address")
-	}
-	if strings.ContainsAny(w.HostAddr, ":/ ") && net.ParseIP(w.HostAddr) == nil {
-		return errors.New("enter just the address (no http://, no port)")
+	if err := validHost(w.HostAddr); err != nil {
+		return err
 	}
 	if len(w.FleetToken) < 16 {
-		return errors.New("paste the fleet token from the host dashboard")
+		return errors.New("pair with the host using a pairing code from its dashboard")
 	}
 	if w.FleetPort <= 0 || w.FleetPort > 65535 {
 		return errors.New("fleet port must be 1-65535")
@@ -85,44 +99,66 @@ func Validate(w config.Worker) error {
 	return nil
 }
 
-// Run checks in forever. It returns only if stop is closed.
+func validHost(h string) error {
+	if strings.TrimSpace(h) == "" {
+		return errors.New("enter the host computer's address")
+	}
+	if strings.ContainsAny(h, ":/ ") && net.ParseIP(h) == nil {
+		return errors.New("enter just the address (no http://, no port)")
+	}
+	return nil
+}
+
+// Run checks in and enforces rules until stop is closed.
 func (a *Agent) Run(stop <-chan struct{}) {
-	t := time.NewTicker(CheckinEvery)
-	defer t.Stop()
+	checkin := time.NewTicker(CheckinEvery)
+	local := time.NewTicker(RuleCheckEvery)
+	defer checkin.Stop()
+	defer local.Stop()
 	a.tick()
 	for {
 		select {
 		case <-stop:
 			a.miner.Stop()
 			return
-		case <-t.C:
+		case <-checkin.C:
 			a.tick()
+		case <-a.soon:
+			time.Sleep(2 * time.Second) // let XMRig start or stop first
+			a.tick()
+		case <-local.C:
+			a.apply()
 		}
 	}
 }
 
 type checkinResp struct {
-	Mine        bool   `json:"mine"`
-	StratumPort int    `json:"stratum_port"`
-	Message     string `json:"message"`
+	Mine        bool        `json:"mine"`
+	StratumPort int         `json:"stratum_port"`
+	Message     string      `json:"message"`
+	Rules       rules.Rules `json:"rules"`
 }
 
+// tick reports to the host and takes its answer.
 func (a *Agent) tick() {
 	c := a.store.Get().Worker
 	if err := Validate(c); err != nil {
-		a.setErr(err.Error())
+		a.mu.Lock()
+		a.lastErr, a.hostOK, a.hostMine = err.Error(), false, false
+		a.mu.Unlock()
+		a.apply()
 		return
 	}
 	st, _ := xmrig.Read(apiPort, a.tok)
 	a.mu.Lock()
 	a.stats = st
-	paused := a.localPause
-	a.mu.Unlock()
-
 	body, _ := json.Marshal(map[string]any{
 		"id": a.id, "name": c.Name, "os": runtime.GOOS + "/" + runtime.GOARCH,
-		"version": Version, "mining": a.miner.Wanted() && !paused, "stats": st,
+		"version": Version, "mining": a.miner.Wanted(), "stats": st,
+		"on_battery": a.machine.OnBattery, "idle_secs": a.machine.IdleSecs, "waiting": a.waiting,
 	})
+	a.mu.Unlock()
+
 	url := fmt.Sprintf("http://%s/fleet/checkin", net.JoinHostPort(c.HostAddr, strconv.Itoa(c.FleetPort)))
 	req, _ := http.NewRequest("POST", url, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -135,43 +171,81 @@ func (a *Agent) tick() {
 		return // keep XMRig as it is; it reconnects on its own
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized {
-		a.mu.Lock()
-		a.hostOK, a.hostMsg = false, "the host rejected the fleet token"
-		a.mu.Unlock()
-		a.miner.Stop()
-		return
-	}
 	var r checkinResp
-	if resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&r) != nil {
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized:
+		a.mu.Lock()
+		a.hostOK, a.hostMine, a.hostMsg = false, false, "the host no longer accepts this computer; pair it again"
+		a.mu.Unlock()
+	case resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&r) != nil:
 		a.mu.Lock()
 		a.hostOK, a.hostMsg = false, "unexpected answer from the host ("+resp.Status+")"
 		a.mu.Unlock()
 		return
+	default:
+		a.mu.Lock()
+		a.hostOK, a.hostMine, a.hostMsg = true, r.Mine, r.Message
+		a.stratumPort, a.policy, a.lastErr = r.StratumPort, r.Rules, ""
+		a.mu.Unlock()
 	}
-	a.mu.Lock()
-	a.hostOK, a.hostMsg = true, r.Message
-	a.mu.Unlock()
-
-	if !r.Mine || paused {
-		if a.miner.Wanted() {
-			a.miner.Stop()
-		}
-		return
-	}
-	target := net.JoinHostPort(c.HostAddr, strconv.Itoa(r.StratumPort))
-	a.mu.Lock()
-	same := a.target == target
-	busy := a.installing
-	a.mu.Unlock()
-	if (a.miner.Wanted() && same) || busy {
-		return
-	}
-	go a.startMiner(target, c)
+	a.apply()
 }
 
-func (a *Agent) startMiner(target string, c config.Worker) {
+// apply starts or stops XMRig from the host's answer, the fleet rules and
+// the local pause button.
+func (a *Agent) apply() {
+	onBat, idle := Probe()
+	c := a.store.Get().Worker
 	a.mu.Lock()
+	a.machine = rules.Machine{OnBattery: onBat, IdleSecs: idle}
+	allowed, why := rules.Allowed(a.policy, a.machine, time.Now())
+	threads := c.Threads
+	if a.policy.Threads > 0 {
+		threads = a.policy.Threads
+	}
+	want := false
+	switch {
+	case a.localPause:
+		a.waiting = "paused on this computer"
+	case !a.hostMine:
+		a.waiting = a.hostMsg
+		if a.waiting == "" {
+			a.waiting = "waiting for the host"
+		}
+	case !allowed:
+		a.waiting = why
+	default:
+		a.waiting, want = "", true
+	}
+	target := net.JoinHostPort(c.HostAddr, strconv.Itoa(a.stratumPort))
+	same := a.target == target && a.threads == threads
+	busy := a.installing
+	a.mu.Unlock()
+
+	running := a.miner.Wanted()
+	switch {
+	case !want && running:
+		a.miner.Stop()
+		a.reportSoon()
+	case want && (!running || !same) && !busy:
+		go a.startMiner(target, threads, c)
+		a.reportSoon()
+	}
+}
+
+func (a *Agent) reportSoon() {
+	select {
+	case a.soon <- struct{}{}:
+	default:
+	}
+}
+
+func (a *Agent) startMiner(target string, threads int, c config.Worker) {
+	a.mu.Lock()
+	if a.installing {
+		a.mu.Unlock()
+		return
+	}
 	a.installing = true
 	a.mu.Unlock()
 	defer func() { a.mu.Lock(); a.installing = false; a.mu.Unlock() }()
@@ -180,19 +254,15 @@ func (a *Agent) startMiner(target string, c config.Worker) {
 	os.MkdirAll(tools, 0o755)
 	path, err := fetch.Ensure(tools, fetch.XMRig, func(f string, v ...any) { fmt.Printf(f+"\n", v...) })
 	if err != nil {
-		a.setErr(err.Error())
+		a.mu.Lock()
+		a.lastErr = err.Error()
+		a.mu.Unlock()
 		return
 	}
 	a.miner.Stop()
-	a.miner.Start(path, xmrig.Args(target, c.Name, c.Threads, apiPort, a.tok), filepath.Dir(path))
+	a.miner.Start(path, xmrig.Args(target, c.Name, threads, apiPort, a.tok), filepath.Dir(path))
 	a.mu.Lock()
-	a.target, a.lastErr = target, ""
-	a.mu.Unlock()
-}
-
-func (a *Agent) setErr(s string) {
-	a.mu.Lock()
-	a.lastErr = s
+	a.target, a.threads, a.lastErr = target, threads, ""
 	a.mu.Unlock()
 }
 
@@ -201,25 +271,69 @@ func (a *Agent) SetPaused(p bool) {
 	a.mu.Lock()
 	a.localPause = p
 	a.mu.Unlock()
-	if p {
-		a.miner.Stop()
-	} else {
-		go a.tick()
+	a.apply()
+}
+
+// Pair joins a host using a pairing code from its dashboard.
+func (a *Agent) Pair(hostAddr string, fleetPort int, code, name string) error {
+	hostAddr = strings.TrimSpace(hostAddr)
+	if err := validHost(hostAddr); err != nil {
+		return err
 	}
+	if fleetPort == 0 {
+		fleetPort = 18991
+	}
+	if name = strings.TrimSpace(name); name == "" {
+		name = a.store.Get().Worker.Name
+	}
+	body, _ := json.Marshal(map[string]string{"code": code, "name": name})
+	url := fmt.Sprintf("http://%s/fleet/pair", net.JoinHostPort(hostAddr, strconv.Itoa(fleetPort)))
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Post(url, "application/json", bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("can't reach the host at %s (is Averion P2Pool running there, and is the firewall allowing it?)", hostAddr)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		var b [200]byte
+		n, _ := resp.Body.Read(b[:])
+		return errors.New(strings.TrimSpace(string(b[:n])))
+	}
+	var r struct {
+		FleetToken string `json:"fleet_token"`
+		FleetPort  int    `json:"fleet_port"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil || len(r.FleetToken) < 16 {
+		return errors.New("unexpected answer from the host")
+	}
+	err = a.store.Update(func(c *config.Config) {
+		c.Worker.HostAddr, c.Worker.FleetPort, c.Worker.FleetToken, c.Worker.Name = hostAddr, r.FleetPort, r.FleetToken, name
+	})
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.target = ""
+	a.mu.Unlock()
+	go a.tick()
+	return nil
 }
 
 // Status is shown by the worker's local page and its menu bar / tray icon.
 type Status struct {
-	Version string      `json:"version"`
-	Name    string      `json:"name"`
-	Host    string      `json:"host"`
-	HostOK  bool        `json:"host_ok"`
-	Message string      `json:"message,omitempty"`
-	Error   string      `json:"error,omitempty"`
-	Mining  bool        `json:"mining"`
-	Paused  bool        `json:"paused"`
-	Stats   xmrig.Stats `json:"stats"`
-	Log     []string    `json:"log"`
+	Version   string      `json:"version"`
+	Name      string      `json:"name"`
+	Host      string      `json:"host"`
+	Paired    bool        `json:"paired"`
+	HostOK    bool        `json:"host_ok"`
+	Waiting   string      `json:"waiting,omitempty"`
+	Error     string      `json:"error,omitempty"`
+	Mining    bool        `json:"mining"`
+	Paused    bool        `json:"paused"`
+	Rules     rules.Rules `json:"rules"`
+	OnBattery bool        `json:"on_battery"`
+	IdleSecs  int         `json:"idle_secs"`
+	Stats     xmrig.Stats `json:"stats"`
+	Log       []string    `json:"log"`
 }
 
 func (a *Agent) Status() Status {
@@ -228,8 +342,10 @@ func (a *Agent) Status() Status {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return Status{
-		Version: Version, Name: c.Name, Host: c.HostAddr, HostOK: a.hostOK,
-		Message: a.hostMsg, Error: a.lastErr, Mining: ps.State == proc.Running,
-		Paused: a.localPause, Stats: a.stats, Log: ps.Log,
+		Version: Version, Name: c.Name, Host: c.HostAddr, Paired: Validate(c) == nil,
+		HostOK: a.hostOK, Waiting: a.waiting, Error: a.lastErr,
+		Mining: ps.State == proc.Running, Paused: a.localPause, Rules: a.policy,
+		OnBattery: a.machine.OnBattery, IdleSecs: a.machine.IdleSecs,
+		Stats: a.stats, Log: ps.Log,
 	}
 }

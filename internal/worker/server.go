@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/mday440/averion-p2pool/internal/config"
 )
@@ -69,6 +70,29 @@ func (a *Agent) Handler() http.Handler {
 		a.mu.Unlock()
 		go a.tick()
 		writeJSON(w, map[string]bool{"saved": true})
+	})
+	mux.HandleFunc("/api/discover", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, Discover(1500*time.Millisecond))
+	})
+	mux.HandleFunc("/api/pair", func(w http.ResponseWriter, r *http.Request) {
+		if !guard(w, r) {
+			return
+		}
+		var in struct {
+			HostAddr  string `json:"host_addr"`
+			FleetPort int    `json:"fleet_port"`
+			Code      string `json:"code"`
+			Name      string `json:"name"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in); err != nil {
+			fail(w, err.Error())
+			return
+		}
+		if err := a.Pair(in.HostAddr, in.FleetPort, in.Code, in.Name); err != nil {
+			fail(w, err.Error())
+			return
+		}
+		writeJSON(w, map[string]bool{"paired": true})
 	})
 	mux.HandleFunc("/api/pause", func(w http.ResponseWriter, r *http.Request) {
 		if guard(w, r) {

@@ -21,6 +21,7 @@ import (
 	"github.com/mday440/averion-p2pool/internal/config"
 	"github.com/mday440/averion-p2pool/internal/fetch"
 	"github.com/mday440/averion-p2pool/internal/proc"
+	"github.com/mday440/averion-p2pool/internal/rules"
 	"github.com/mday440/averion-p2pool/internal/xmrig"
 )
 
@@ -40,6 +41,8 @@ type Host struct {
 	workers  map[string]*Worker
 	minerTok string
 	running  bool
+
+	pair pairing
 }
 
 // Worker is one machine that checks in.
@@ -53,6 +56,12 @@ type Worker struct {
 	Paused   bool        `json:"paused"` // host asked it to stop
 	Stats    xmrig.Stats `json:"stats"`
 	LastSeen time.Time   `json:"last_seen"`
+
+	OnBattery bool        `json:"on_battery"`
+	IdleSecs  int         `json:"idle_secs"` // -1 = can't tell
+	Waiting   string      `json:"waiting"`   // why it isn't mining, in plain words
+	Rules     rules.Rules `json:"rules"`     // rules in effect
+	OwnRules  bool        `json:"own_rules"` // false = using the fleet defaults
 }
 
 func New(store *config.Store) (*Host, error) {
@@ -275,18 +284,30 @@ func (h *Host) poolStats() json.RawMessage {
 
 // checkin records a worker report and tells it whether to mine.
 type checkinReq struct {
-	ID      string      `json:"id"`
-	Name    string      `json:"name"`
-	OS      string      `json:"os"`
-	Version string      `json:"version"`
-	Mining  bool        `json:"mining"`
-	Stats   xmrig.Stats `json:"stats"`
+	ID        string      `json:"id"`
+	Name      string      `json:"name"`
+	OS        string      `json:"os"`
+	Version   string      `json:"version"`
+	Mining    bool        `json:"mining"`
+	Stats     xmrig.Stats `json:"stats"`
+	OnBattery bool        `json:"on_battery"`
+	IdleSecs  int         `json:"idle_secs"`
+	Waiting   string      `json:"waiting"`
 }
 
 type checkinResp struct {
-	Mine        bool   `json:"mine"`
-	StratumPort int    `json:"stratum_port"`
-	Message     string `json:"message,omitempty"`
+	Mine        bool        `json:"mine"`
+	StratumPort int         `json:"stratum_port"`
+	Message     string      `json:"message,omitempty"`
+	Rules       rules.Rules `json:"rules"`
+}
+
+// RulesFor returns the rules in effect for a machine and whether they are its own.
+func RulesFor(c config.Host, id string) (rules.Rules, bool) {
+	if r, ok := c.MachineRules[id]; ok {
+		return r, true
+	}
+	return c.DefaultRules, false
 }
 
 func (h *Host) checkin(addr string, req checkinReq) checkinResp {
@@ -300,7 +321,9 @@ func (h *Host) checkin(addr string, req checkinReq) checkinResp {
 	}
 	w.Name, w.OS, w.Version, w.Addr = req.Name, req.OS, req.Version, addr
 	w.Mining, w.Stats, w.LastSeen = req.Mining, req.Stats, time.Now()
-	resp := checkinResp{StratumPort: c.StratumPort}
+	w.OnBattery, w.IdleSecs, w.Waiting = req.OnBattery, req.IdleSecs, req.Waiting
+	w.Rules, w.OwnRules = RulesFor(c, req.ID)
+	resp := checkinResp{StratumPort: c.StratumPort, Rules: w.Rules}
 	switch {
 	case !h.running || h.phase != "running":
 		resp.Message = "host is not mining yet"
@@ -349,6 +372,7 @@ func (h *Host) State(logLines int) State {
 	s.Events = append([]string{}, h.events...)
 	for _, w := range h.workers {
 		cp := *w
+		cp.Rules, cp.OwnRules = RulesFor(c, cp.ID)
 		if time.Since(cp.LastSeen) > 90*time.Second {
 			cp.Mining = false
 			cp.Stats = xmrig.Stats{}

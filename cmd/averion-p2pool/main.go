@@ -92,6 +92,11 @@ func runHost(noBrowser, autostart bool) error {
 	}
 	go serve(dash, h.DashboardHandler())
 	go serve(fleet, h.FleetHandler())
+	go func() {
+		if err := h.ServeDiscovery(); err != nil {
+			fmt.Println("note: workers can't find this host automatically:", err)
+		}
+	}()
 	banner("host", url)
 	if !noBrowser {
 		openBrowser(url)

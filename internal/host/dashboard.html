@@ -58,6 +58,14 @@
   .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 6px; }
   .bar i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .4s; }
   .hidden { display: none !important; }
+  .code { font: 650 30px/1.2 ui-monospace, "Cascadia Mono", Menlo, monospace; letter-spacing: 3px; color: var(--accent); margin: 6px 0; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 13px; margin-top: 14px; }
+  .rules { display: grid; grid-template-columns: max-content 1fr; gap: 10px 16px; align-items: center; max-width: 620px; }
+  .rules .check { margin: 0; }
+  .rules .inline { display: flex; gap: 6px; align-items: center; }
+  .rules .inline input { width: 90px; }
+  tr.editor td { background: var(--bg); }
+  .tag { display: inline-block; background: var(--line); border-radius: 4px; padding: 1px 6px; font-size: 11px; color: var(--muted); margin: 1px 2px 1px 0; }
 </style>
 </head>
 <body>
@@ -134,7 +142,7 @@
   <section>
     <h2>Machines</h2>
     <table>
-      <thead><tr><th>Machine</th><th>System</th><th>Address</th><th class="num">Hashrate</th><th class="num">Shares</th><th>Last seen</th><th></th></tr></thead>
+      <thead><tr><th>Machine</th><th>System</th><th>Rules</th><th class="num">Hashrate</th><th class="num">Shares</th><th>Last seen</th><th></th></tr></thead>
       <tbody id="workers"></tbody>
     </table>
     <p id="noWorkers" class="muted">No other machines yet. Use "Add a machine" below.</p>
@@ -142,17 +150,39 @@
 
   <section class="half">
     <h2>Add a machine</h2>
-    <p class="muted" style="margin-top:0">Install Averion P2Pool on the other computer, choose <b>Worker</b>, and enter:</p>
-    <label>This computer's address (pick the one the worker can reach; 100.x is Tailscale)</label>
-    <div id="addrs" class="muted">—</div>
-    <label>Fleet port</label>
-    <div class="copy"><code id="fleetPort">—</code></div>
-    <label>Fleet token (keep it private)</label>
-    <div class="copy"><code id="fleetToken">—</code><button class="small" id="copyTok">Copy</button><button class="small" id="rotateTok">New token</button></div>
+    <ol class="muted" style="margin:0 0 10px;padding-left:18px">
+      <li>Install Averion P2Pool on the other computer and choose <b>Worker</b>.</li>
+      <li>It finds this computer on your home network. Pick it and type the pairing code.</li>
+    </ol>
+    <div id="pairBox" class="hidden">
+      <div class="muted" style="font-size:12px">Pairing code</div>
+      <div class="code" id="pairCode"></div>
+      <div class="muted" style="font-size:12px" id="pairExp"></div>
+      <div style="margin-top:8px"><button class="small" id="pairCancel">Cancel code</button></div>
+    </div>
+    <button class="primary" id="pairBtn">Create pairing code</button>
     <p class="muted" style="font-size:12px">
-      Workers on other networks: connect them with a VPN such as Tailscale or WireGuard. Don't forward these ports on your router.
-      Windows may ask to allow Averion P2Pool and P2Pool through the firewall on private networks; allow it so workers can connect.
+      Computers on another network (like a laptop away from home) need a VPN such as Tailscale; enter this computer's VPN address on the worker.
+      Don't forward these ports on your router.
     </p>
+    <details>
+      <summary>Advanced: addresses and fleet token</summary>
+      <label>This computer's addresses (100.x is Tailscale)</label>
+      <div id="addrs" class="muted">—</div>
+      <label>Fleet port</label>
+      <div class="copy"><code id="fleetPort">—</code></div>
+      <label>Fleet token (keep it private)</label>
+      <div class="copy"><code id="fleetToken">—</code><button class="small" id="copyTok">Copy</button><button class="small" id="rotateTok">New token</button></div>
+      <p class="muted" style="font-size:12px">A new token disconnects every machine until it is paired again.</p>
+    </details>
+  </section>
+
+  <section class="half">
+    <h2>Fleet rules</h2>
+    <p class="muted" style="margin-top:0">Every machine follows these unless you give it its own rules in the Machines list.</p>
+    <div id="defaultRules"></div>
+    <div style="margin-top:12px"><button id="saveDefaults">Save fleet rules</button></div>
+    <div id="defaultsMsg" class="msg"></div>
   </section>
 
   <section class="half">
@@ -185,7 +215,7 @@
 
 <script>
 const $ = id => document.getElementById(id);
-let state = null, logTab = 'events', formLoaded = false, autoScroll = true;
+let state = null, logTab = 'events', formLoaded = false, autoScroll = true, editing = null, defaultsLoaded = false;
 
 function hr(h) {
   if (!h) return '0 H/s';
@@ -236,6 +266,47 @@ function syncNodeMode() {
 }
 $('nodeMode').onchange = syncNodeMode;
 
+function rulesForm(prefix, r) {
+  r = r || {};
+  return `<div class="rules">
+    <label class="check"><input type="checkbox" id="${prefix}-sched" ${r.schedule_on ? 'checked' : ''}> Only mine between</label>
+    <div class="inline"><input id="${prefix}-start" value="${esc(r.start || '22:00')}" placeholder="22:00"> and <input id="${prefix}-end" value="${esc(r.end || '07:00')}" placeholder="07:00"></div>
+    <label class="check"><input type="checkbox" id="${prefix}-bat" ${r.pause_on_battery ? 'checked' : ''}> Pause laptops on battery</label>
+    <span></span>
+    <label class="check"><input type="checkbox" id="${prefix}-idle" ${r.idle_only ? 'checked' : ''}> Only mine when nobody is using it for</label>
+    <div class="inline"><input id="${prefix}-idlemin" type="number" min="1" max="240" value="${r.idle_minutes || 5}"> minutes</div>
+    <span style="font-size:13px">CPU threads (0 = automatic)</span>
+    <div class="inline"><input id="${prefix}-threads" type="number" min="0" value="${r.threads || 0}"></div>
+  </div>`;
+}
+function readRules(prefix) {
+  const v = id => document.getElementById(prefix + '-' + id);
+  return { schedule_on: v('sched').checked, start: v('start').value.trim(), end: v('end').value.trim(),
+    pause_on_battery: v('bat').checked, idle_only: v('idle').checked, idle_minutes: +v('idlemin').value || 0,
+    threads: +v('threads').value || 0 };
+}
+function rulesSummary(r) {
+  const t = [];
+  if (r.schedule_on) t.push(`${r.start}–${r.end}`);
+  if (r.pause_on_battery) t.push('not on battery');
+  if (r.idle_only) t.push(`idle ${r.idle_minutes}m`);
+  if (r.threads) t.push(`${r.threads} threads`);
+  return t.length ? t.map(x => `<span class="tag">${esc(x)}</span>`).join('') : '<span class="muted">always</span>';
+}
+$('saveDefaults').onclick = async () => {
+  try { await api('/api/rules', { id: '', rules: readRules('def') }); msg($('defaultsMsg'), 'Saved. Machines pick this up within 15 seconds.', 'good'); refresh(); }
+  catch (e) { msg($('defaultsMsg'), e.message, 'err'); }
+};
+$('pairBtn').onclick = async () => { await api('/api/pair-code').catch(e => alert(e.message)); loadFleet(); };
+$('pairCancel').onclick = async () => { await api('/api/pair-cancel'); loadFleet(); };
+let pairExpires = null;
+setInterval(() => {
+  if (!pairExpires) return;
+  const s = Math.round((new Date(pairExpires) - Date.now()) / 1000);
+  if (s <= 0) { pairExpires = null; loadFleet(); return; }
+  $('pairExp').textContent = `Works for ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} more. Use it on as many machines as you like until then.`;
+}, 1000);
+
 function msg(el, text, kind) { el.textContent = text; el.className = 'msg ' + (kind || ''); }
 
 $('saveBtn').onclick = async () => {
@@ -266,9 +337,19 @@ async function workerAction(id, action) {
   await api('/api/worker', { ID: id, Action: action }).catch(e => alert(e.message));
   refresh();
 }
-$('workers').onclick = e => {
+$('workers').onclick = async e => {
   const b = e.target.closest('button[data-act]');
-  if (b) workerAction(b.dataset.id, b.dataset.act);
+  if (!b) return;
+  const id = b.dataset.id, act = b.dataset.act;
+  if (act === 'rules') { editing = editing === id ? null : id; render(state); return; }
+  if (act === 'save-rules' || act === 'reset-rules') {
+    try {
+      await api('/api/rules', act === 'reset-rules' ? { id, reset: true } : { id, rules: readRules('m') });
+      editing = null; refresh();
+    } catch (err) { const m = document.getElementById('m-msg'); m.textContent = err.message; m.className = 'msg err'; }
+    return;
+  }
+  workerAction(id, act);
 };
 
 function renderLog() {
@@ -283,6 +364,7 @@ function renderLog() {
 function render(s) {
   state = s;
   if (!formLoaded) { loadForm(s.settings); formLoaded = true; }
+  if (!defaultsLoaded) { $('defaultRules').innerHTML = rulesForm('def', s.settings.default_rules); defaultsLoaded = true; }
   $('ver').textContent = s.version;
   const p = $('phase');
   p.textContent = { idle: 'Stopped', installing: 'Starting…', running: 'Mining', error: 'Error' }[s.phase] || s.phase;
@@ -320,20 +402,31 @@ function render(s) {
 
   const ws = s.workers || [];
   $('noWorkers').classList.toggle('hidden', ws.length > 0);
+  if (editing && document.activeElement && document.activeElement.closest('tr.editor')) { renderLog(); return; }
   $('workers').innerHTML = ws.map(w => {
     const fresh = (Date.now() - new Date(w.last_seen)) / 1000 < 90;
     const dot = !fresh ? 'off' : w.paused ? 'wait' : w.mining ? 'on' : 'wait';
-    const status = !fresh ? 'Offline' : w.paused ? 'Paused' : w.mining ? 'Mining' : 'Waiting';
-    return `<tr>
-      <td><span class="dot ${dot}"></span>${esc(w.name)} <span class="muted">· ${status}</span></td>
-      <td>${esc(w.os)}</td><td class="muted">${esc(w.addr)}</td>
+    const status = !fresh ? 'Offline' : w.paused ? 'Paused from here' : w.mining ? 'Mining' : (w.waiting ? 'Waiting: ' + w.waiting : 'Waiting');
+    const extra = [w.on_battery ? 'on battery' : '', w.idle_secs >= 0 && fresh ? (w.idle_secs < 60 ? 'in use' : `idle ${Math.floor(w.idle_secs / 60)}m`) : ''].filter(Boolean).join(' · ');
+    let row = `<tr>
+      <td><span class="dot ${dot}"></span>${esc(w.name)}<div class="muted" style="font-size:12px;margin-left:14px">${esc(status)}${extra ? ' · ' + esc(extra) : ''}</div></td>
+      <td>${esc(w.os)}<div class="muted" style="font-size:12px">${esc(w.addr)}</div></td>
+      <td>${rulesSummary(w.rules)}${w.own_rules ? '' : ' <span class="muted" style="font-size:11px">(fleet)</span>'}</td>
       <td class="num">${hr(w.stats.hashrate)}</td>
       <td class="num">${w.stats.shares_good} / ${w.stats.shares_total}</td>
       <td class="muted">${ago(w.last_seen)}</td>
-      <td class="num">
+      <td class="num" style="white-space:nowrap">
+        <button class="small" data-id="${esc(w.id)}" data-act="rules">Rules</button>
         <button class="small" data-id="${esc(w.id)}" data-act="${w.paused ? 'resume' : 'pause'}">${w.paused ? 'Resume' : 'Pause'}</button>
         <button class="small" data-id="${esc(w.id)}" data-act="forget">Remove</button>
       </td></tr>`;
+    if (editing === w.id) row += `<tr class="editor"><td colspan="7">
+      <div class="muted" style="margin-bottom:6px">Rules for <b>${esc(w.name)}</b>${w.own_rules ? '' : ' (now using the fleet rules)'}</div>
+      ${rulesForm('m', w.rules)}
+      <div style="margin-top:10px"><button class="small primary" data-id="${esc(w.id)}" data-act="save-rules">Save for this machine</button>
+      ${w.own_rules ? `<button class="small" data-id="${esc(w.id)}" data-act="reset-rules">Use fleet rules</button>` : ''}</div>
+      <div class="msg" id="m-msg"></div></td></tr>`;
+    return row;
   }).join('');
   renderLog();
 }
@@ -343,6 +436,11 @@ async function loadFleet() {
   $('fleetToken').textContent = f.token;
   $('fleetPort').textContent = f.port;
   $('addrs').innerHTML = (f.addresses || []).map(a => `<code>${esc(a)}</code>`).join(' &nbsp; ') || 'No network address found';
+  const has = !!f.pair_code;
+  $('pairBox').classList.toggle('hidden', !has);
+  $('pairBtn').classList.toggle('hidden', has);
+  $('pairCode').textContent = f.pair_code || '';
+  pairExpires = has ? f.pair_expires : null;
 }
 
 async function refresh() {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mday440/averion-p2pool/internal/config"
+	"github.com/mday440/averion-p2pool/internal/rules"
 )
 
 //go:embed dashboard.html
@@ -39,7 +40,12 @@ func (h *Host) DashboardHandler() http.Handler {
 	})
 	mux.HandleFunc("/api/fleet-info", func(w http.ResponseWriter, r *http.Request) {
 		c := h.store.Get().Host
-		writeJSON(w, map[string]any{"token": c.FleetToken, "port": c.FleetPort, "addresses": localAddrs()})
+		code, exp := h.pair.Current()
+		info := map[string]any{"token": c.FleetToken, "port": c.FleetPort, "addresses": localAddrs(), "pair_code": code}
+		if code != "" {
+			info["pair_expires"] = exp
+		}
+		writeJSON(w, info)
 	})
 	mux.HandleFunc("/api/settings", post(func(r *http.Request) (any, error) {
 		var in config.Host
@@ -51,9 +57,11 @@ func (h *Host) DashboardHandler() http.Handler {
 			return nil, err
 		}
 		err := h.store.Update(func(c *config.Config) {
-			tok, dp, fp := c.Host.FleetToken, c.Host.DashboardPort, c.Host.FleetPort
+			old := c.Host
 			c.Host = in
-			c.Host.FleetToken, c.Host.DashboardPort, c.Host.FleetPort = tok, dp, fp // not editable here
+			// Not editable from this form:
+			c.Host.FleetToken, c.Host.DashboardPort, c.Host.FleetPort = old.FleetToken, old.DashboardPort, old.FleetPort
+			c.Host.DefaultRules, c.Host.MachineRules = old.DefaultRules, old.MachineRules
 		})
 		return map[string]bool{"saved": true}, err
 	}))
@@ -76,6 +84,43 @@ func (h *Host) DashboardHandler() http.Handler {
 		}
 		return ok(), nil
 	}))
+	mux.HandleFunc("/api/pair-code", post(func(*http.Request) (any, error) {
+		code, exp := h.pair.New()
+		h.logf("pairing code created (valid until %s)", exp.Format("15:04"))
+		return map[string]any{"pair_code": code, "pair_expires": exp}, nil
+	}))
+	mux.HandleFunc("/api/pair-cancel", post(func(*http.Request) (any, error) { h.pair.Cancel(); return ok(), nil }))
+	mux.HandleFunc("/api/rules", post(func(r *http.Request) (any, error) {
+		var in struct {
+			ID    string      `json:"id"` // "" = fleet defaults
+			Rules rules.Rules `json:"rules"`
+			Reset bool        `json:"reset"` // machine goes back to the defaults
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			return nil, err
+		}
+		if in.ID != "" && !validID.MatchString(in.ID) {
+			return nil, errors.New("unknown machine")
+		}
+		if !in.Reset {
+			if err := in.Rules.Validate(); err != nil {
+				return nil, err
+			}
+		}
+		return ok(), h.store.Update(func(c *config.Config) {
+			switch {
+			case in.ID == "":
+				c.Host.DefaultRules = in.Rules
+			case in.Reset:
+				delete(c.Host.MachineRules, in.ID)
+			default:
+				if c.Host.MachineRules == nil {
+					c.Host.MachineRules = map[string]rules.Rules{}
+				}
+				c.Host.MachineRules[in.ID] = in.Rules
+			}
+		})
+	}))
 	mux.HandleFunc("/api/rotate-token", post(func(*http.Request) (any, error) {
 		return ok(), h.store.Update(func(c *config.Config) { c.Host.FleetToken = config.NewToken() })
 	}))
@@ -85,6 +130,33 @@ func (h *Host) DashboardHandler() http.Handler {
 // FleetHandler serves the worker check-in API (reachable from the LAN/VPN).
 func (h *Host) FleetHandler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("/fleet/pair", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		var in struct {
+			Code string `json:"code"`
+			Name string `json:"name"`
+		}
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if !h.pair.Check(in.Code) {
+			time.Sleep(time.Second) // slow down guessing
+			http.Error(w, "that pairing code is wrong or has expired; make a new one on the host", http.StatusUnauthorized)
+			return
+		}
+		c := h.store.Get().Host
+		addr, _, _ := net.SplitHostPort(r.RemoteAddr)
+		name := in.Name
+		if len(name) > 64 {
+			name = name[:64]
+		}
+		h.logf("paired a new machine %q from %s", name, addr)
+		writeJSON(w, map[string]any{"fleet_token": c.FleetToken, "fleet_port": c.FleetPort, "stratum_port": c.StratumPort})
+	})
 	mux.HandleFunc("/fleet/checkin", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
