@@ -53,6 +53,17 @@ WireGuard. Don't forward these ports on your router.
   ad-hoc signed but not notarized yet, so the first time, right-click it and
   choose **Open**.
 
+### Uninstalling
+
+- **Windows:** Settings → Apps → Installed apps → Averion P2Pool → Uninstall.
+  This removes the program, its shortcuts and its firewall rules.
+- **macOS:** quit the menu bar app, turn off **Start at login** first if you
+  turned it on, then drag *Averion P2Pool Worker.app* to the Trash.
+- **Your data:** the blockchain, downloaded programs and settings are kept in
+  case you reinstall. Delete them by removing `%AppData%\AverionP2Pool` and
+  `%LocalAppData%\AverionP2Pool` (Windows), `~/Library/Application Support/AverionP2Pool`
+  (macOS) or `~/.config/AverionP2Pool` (Linux).
+
 ### Command line
 
 ```

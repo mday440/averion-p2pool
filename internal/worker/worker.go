@@ -402,6 +402,7 @@ func (a *Agent) Pair(hostAddr string, fleetPort int, code, name string) error {
 // Status is shown by the worker's local page and its menu bar / tray icon.
 type Status struct {
 	Version   string      `json:"version"`
+	OS        string      `json:"os"`
 	Name      string      `json:"name"`
 	Host      string      `json:"host"`
 	Paired    bool        `json:"paired"`
@@ -423,7 +424,7 @@ func (a *Agent) Status() Status {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return Status{
-		Version: Version, Name: c.Name, Host: c.HostAddr, Paired: Validate(c) == nil,
+		Version: Version, OS: runtime.GOOS, Name: c.Name, Host: c.HostAddr, Paired: Validate(c) == nil,
 		HostOK: a.hostOK, Waiting: a.waiting, Error: a.lastErr,
 		Mining: ps.State == proc.Running, Paused: a.localPause, Rules: a.policy,
 		OnBattery: a.machine.OnBattery, IdleSecs: a.machine.IdleSecs,

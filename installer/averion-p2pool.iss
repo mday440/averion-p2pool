@@ -4,6 +4,9 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0-dev"
 #endif
+#ifndef NumVersion
+  #define NumVersion "0.0.0.0"
+#endif
 
 [Setup]
 AppId={{8E5B2C1A-6B7F-4F0E-9C2D-A1E0B7C3D4F5}
@@ -15,6 +18,14 @@ DefaultDirName={autopf}\Averion P2Pool
 DefaultGroupName=Averion P2Pool
 DisableProgramGroupPage=yes
 LicenseFile=..\LICENSE
+; Shown before installing (SignPath: privacy policy shown during installation)
+InfoBeforeFile=..\PRIVACY.md
+VersionInfoProductName=Averion P2Pool
+VersionInfoProductVersion={#NumVersion}
+VersionInfoProductTextVersion={#AppVersion}
+VersionInfoVersion={#NumVersion}
+VersionInfoDescription=Averion P2Pool installer
+VersionInfoCopyright=MIT License, mday440
 OutputDir=..\dist
 OutputBaseFilename=AverionP2Pool-Setup-{#AppVersion}
 Compression=lzma2

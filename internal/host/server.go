@@ -84,6 +84,7 @@ func (h *Host) DashboardHandler() http.Handler {
 		}
 		return ok(), nil
 	}))
+	mux.HandleFunc("/api/open-security", post(func(*http.Request) (any, error) { return ok(), web.OpenWindowsSecurity() }))
 	mux.HandleFunc("/api/update-tools", post(func(*http.Request) (any, error) { return ok(), h.UpdateTools() }))
 	mux.HandleFunc("/api/pair-code", post(func(*http.Request) (any, error) {
 		code, exp := h.pair.New()

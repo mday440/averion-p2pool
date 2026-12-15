@@ -93,6 +93,10 @@
   <section id="errorBox" class="hidden" style="border-color:var(--bad)">
     <h2 style="color:var(--bad)">Something went wrong</h2>
     <div id="errorText"></div>
+    <div id="avHelp" class="hidden" style="margin-top:12px">
+      <button class="primary" id="openSecurity">Open Windows Security</button>
+      <span class="muted" style="font-size:12px;margin-left:8px">Then: Protection history → select the item → Actions → Allow on device. Then click Stop and Start mining.</span>
+    </div>
   </section>
 
   <section class="half">
@@ -327,6 +331,7 @@ $('startBtn').onclick = async () => {
   refresh();
 };
 $('stopBtn').onclick = async () => { $('stopBtn').disabled = true; await api('/api/stop').catch(() => {}); setTimeout(refresh, 800); };
+$('openSecurity').onclick = () => api('/api/open-security').catch(e => alert(e.message));
 $('updateBtn').onclick = async () => {
   $('updateBtn').disabled = true;
   try { await api('/api/update-tools'); } catch (e) { alert(e.message); }
@@ -391,6 +396,7 @@ function render(s) {
   $('updateBox').classList.toggle('hidden', ups.length === 0);
   $('updateText').textContent = ups.map(u => `${u.tool} ${u.installed} → ${u.latest}`).join(' · ');
   $('errorText').textContent = s.error || '';
+  $('avHelp').classList.toggle('hidden', !(s.os === 'windows' && (s.error || '').includes('antivirus')));
   $('fleetHr').textContent = hr(s.fleet_hashrate);
 
   const svc = Object.fromEntries(s.services.map(x => [x.name, x]));

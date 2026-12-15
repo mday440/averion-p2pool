@@ -31,6 +31,18 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version: stable, cache: false }
+      - name: Windows version details and icon for averion-p2pool.exe
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          [[ "$GITHUB_REF_TYPE" == "tag" ]] || VERSION="0.0.0-${GITHUB_SHA::7}"
+          NUM="${VERSION%%-*}.0"
+          cd cmd/averion-p2pool
+          go run github.com/tc-hib/go-winres@v0.3.3 simply \
+            --arch amd64 --icon ../../assets/icon.png --manifest gui \
+            --product-name "Averion P2Pool" --product-version "$NUM" --file-version "$NUM" \
+            --file-description "Averion P2Pool" --original-filename averion-p2pool.exe \
+            --copyright "MIT License, mday440"
+          ls -l *.syso
       - name: Cross-compile
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
@@ -59,7 +71,8 @@ jobs:
         shell: pwsh
         run: |
           $v = Get-Content dist/VERSION
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\iscc.exe" "/DAppVersion=$v" installer\averion-p2pool.iss
+          $n = ($v -split '-')[0] + '.0'
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\iscc.exe" "/DAppVersion=$v" "/DNumVersion=$n" installer\averion-p2pool.iss
       # Code signing goes here once the project is accepted by a free
       # open-source signing program (for example SignPath Foundation).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -102,6 +115,14 @@ jobs:
       - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           prerelease: ${{ contains(github.ref_name, '-') }}
+          body: |
+            Averion P2Pool ${{ github.ref_name }}. Run one P2Pool node and point all your computers at it.
+
+            **Downloads:** `AverionP2Pool-Setup-*.exe` (Windows installer), `AverionP2Pool-Worker-macOS-*.zip` (macOS menu bar worker), `averion-p2pool-*-linux-*.tar.gz` / `-darwin-*.tar.gz` (command line). Checksums: `SHA256SUMS`.
+
+            **Antivirus:** antivirus programs flag every copy of XMRig because malware bundles it. Averion installs only the official release after checking its checksum, and tells you how to allow it. See the [README](https://github.com/mday440/averion-p2pool#antivirus-and-code-signing).
+
+            **Code signing policy:** [CODE_SIGNING_POLICY.md](https://github.com/mday440/averion-p2pool/blob/main/CODE_SIGNING_POLICY.md) · **Privacy policy:** [PRIVACY.md](https://github.com/mday440/averion-p2pool/blob/main/PRIVACY.md) · MIT licensed
           files: |
             out/*.tar.gz
             out/*.exe

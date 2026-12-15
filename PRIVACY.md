@@ -23,5 +23,8 @@ you. It is public on the P2Pool network, as with any P2Pool miner.
 - The Windows installer can add three Windows Firewall rules (private networks
   only) and a sign-in startup shortcut. Both are optional checkboxes during
   install, and the uninstaller removes them.
-- Uninstall with "Add or remove programs" (Windows). The blockchain and
-  settings in your config folder are left for you to delete if you want.
+- The macOS app adds a login item only if you turn on **Start at login** in
+  its menu.
+- How to uninstall, and which folders hold your data, is in the
+  [README](README.md#uninstalling). The blockchain and settings are left for you
+  to delete if you want.

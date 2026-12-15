@@ -1,3 +1,5 @@
 dist/
 *.exe
 /averion-p2pool
+
+*.syso

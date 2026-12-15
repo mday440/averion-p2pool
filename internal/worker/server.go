@@ -93,6 +93,16 @@ func (a *Agent) Handler() http.Handler {
 		}
 		writeJSON(w, map[string]bool{"paired": true})
 	})
+	mux.HandleFunc("/api/open-security", func(w http.ResponseWriter, r *http.Request) {
+		if !guard(w, r) {
+			return
+		}
+		if err := web.OpenWindowsSecurity(); err != nil {
+			fail(w, err.Error())
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	})
 	mux.HandleFunc("/api/pause", func(w http.ResponseWriter, r *http.Request) {
 		if guard(w, r) {
 			a.SetPaused(true)

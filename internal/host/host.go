@@ -537,6 +537,7 @@ func (h *Host) checkin(addr string, req checkinReq) checkinResp {
 // State is everything the dashboard shows.
 type State struct {
 	Version  string          `json:"version"`
+	OS       string          `json:"os"`
 	Phase    string          `json:"phase"`
 	Error    string          `json:"error,omitempty"`
 	Settings config.Host     `json:"settings"`
@@ -552,7 +553,7 @@ type State struct {
 
 func (h *Host) State(logLines int) State {
 	c := h.store.Get().Host
-	s := State{Version: Version, Settings: c}
+	s := State{Version: Version, OS: runtime.GOOS, Settings: c}
 	s.Services = []proc.Status{h.node.Status(logLines), h.pool.Status(logLines), h.miner.Status(logLines)}
 	h.mu.Lock()
 	running := h.running

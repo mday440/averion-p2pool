@@ -41,6 +41,7 @@
       <div class="big" id="hr">0 H/s</div>
     </div>
     <div id="rulesLine" class="muted" style="margin-top:10px;font-size:12px"></div>
+    <div id="avHelp" class="hidden" style="margin-top:12px"><button class="primary" id="openSecurity">Open Windows Security</button></div>
     <div style="margin-top:12px"><button id="pauseBtn">Pause on this computer</button></div>
   </section>
 
@@ -103,6 +104,7 @@ $('pair').onclick = async () => {
     refresh();
   } catch (e) { m.textContent = e.message; m.className = 'msg err'; }
 };
+$('openSecurity').onclick = () => post('/api/open-security').catch(e => alert(e.message));
 $('pauseBtn').onclick = async () => { await post(paused ? '/api/resume' : '/api/pause'); refresh(); };
 
 function rulesText(r) {
@@ -135,6 +137,7 @@ async function refresh() {
   else if (!s.host_ok) { state = 'Not connected'; dot = 'off'; detail = s.waiting || "Can't reach the host"; }
   else if (s.mining) { state = 'Mining'; dot = 'on'; detail = `Into ${s.host} · shares ${s.stats.shares_good}/${s.stats.shares_total}`; }
   else { state = 'Waiting'; dot = 'wait'; detail = s.waiting ? s.waiting[0].toUpperCase() + s.waiting.slice(1) : 'Waiting for the host'; }
+  $('avHelp').classList.toggle('hidden', !(s.os === 'windows' && (s.error || '').includes('antivirus')));
   $('state').textContent = state; $('detail').textContent = detail; $('dot').className = 'dot ' + dot;
   $('hr').textContent = hr(s.stats.hashrate);
   $('rulesLine').textContent = rulesText(s.rules || {});
