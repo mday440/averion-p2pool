@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - name: Run the install script (no pairing code: not interactive)
+      - name: Run the install script, without pairing (not interactive)
         run: bash scripts/install-pi-worker.sh < /dev/null
       - name: Worker service runs and answers
         run: |
