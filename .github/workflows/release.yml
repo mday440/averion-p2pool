@@ -122,6 +122,8 @@ jobs:
 
             **Antivirus:** antivirus programs flag every copy of XMRig because malware bundles it. Averion installs only the official release after checking its checksum, and tells you how to allow it. See the [README](https://github.com/mday440/averion-p2pool#antivirus-and-code-signing).
 
+            **Code signing:** Windows builds are being set up for free code signing by the [SignPath Foundation](https://signpath.org) open-source program (application pending).
+
             **Code signing policy:** [CODE_SIGNING_POLICY.md](https://github.com/mday440/averion-p2pool/blob/main/CODE_SIGNING_POLICY.md) · **Privacy policy:** [PRIVACY.md](https://github.com/mday440/averion-p2pool/blob/main/PRIVACY.md) · MIT licensed
           files: |
             out/*.tar.gz

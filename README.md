@@ -95,6 +95,14 @@ their checksums) and restarts mining. Workers keep XMRig up to date daily.
 | 18994/udp | host, LAN | answers worker discovery broadcasts |
 | 18992 | worker, 127.0.0.1 only | worker status page |
 
+## Download
+
+Get the latest version from [Releases](https://github.com/mday440/averion-p2pool/releases).
+
+**Code signing policy:** Windows builds are being set up for free code signing
+by the SignPath Foundation open-source program (application pending), under
+this project's [code signing policy](CODE_SIGNING_POLICY.md).
+
 ## Antivirus and code signing
 
 Windows Defender and other antivirus tools flag every copy of XMRig (often as
