@@ -64,4 +64,47 @@ review by the project, not an independent third-party audit.
 - **Fleet traffic is plain HTTP.** Fine on a home network; use a VPN across the internet.
 - **Anyone on your network can mine into your P2Pool** (stratum port). This only adds hashrate to your wallet.
 - **XMRig's local stats token is on its command line,** so other user accounts on the same computer could read your hashrate.
-- **Untested on real hardware yet:** the Windows tray, the job-object cleanup, battery/idle detection on Windows and macOS, and the macOS menu bar app. They compile and the logic is tested, but they need a run on real machines (Milestone 1 of the CCS proposal).
+- **Untested on real hardware yet (download, options and stats API are now tested daily on all three systems, see below):** the Windows tray, the job-object cleanup, battery/idle detection on Windows and macOS, and the macOS menu bar app. They compile and the logic is tested, but they need a run on real machines (Milestone 1 of the CCS proposal).
+
+# Follow-up: outside assumptions, December 15, 2026
+
+The first review read the code; it couldn't check how the outside programs
+and download sites actually behave, because the review machine had no access
+to them. A real-world test then hit a download bug, so every outside
+assumption was checked against the official documentation and, more
+importantly, against the real releases on real Windows, macOS and Linux
+machines (GitHub Actions).
+
+## Found and fixed
+
+| # | Problem | How it was found | Fix |
+|---|---|---|---|
+| 29 | GitHub serves release files from storage links named by random IDs, so the app looked up the wrong file name and refused every P2Pool/XMRig install ("no published checksum") | Real use on Windows | Real file name taken from the server's label or the redirect chain (test reproduces GitHub's redirect) |
+| 30 | XMRig's Windows download is now `xmrig-X-windows-x64.zip`; the app looked for `msvc-win64.zip`, so XMRig could never install on Windows | XMRig's release page | Current names; Windows ARM supported; clear message where XMRig has no build |
+| 31 | getmonero.org now redirects `www` to `web`, which the official-sites list (added in the first review) didn't include, so the node's checksums were refused | getmonero.org downloads page | Site added; checksum link updated |
+| 32 | The Windows build of monerod doesn't support `--non-interactive` and refuses to start with it, so the node could never run on Windows | Live test on Windows | Only passed on Linux and macOS |
+| 33 | Some projects publish checksums in the release notes instead of a file | XMRig's release page | Checksums read from the release notes when there's no checksum file (still from the publisher, over HTTPS) |
+| 34 | P2Pool's data folder relied on the working directory | P2Pool option docs | `--data-dir` passed explicitly |
+
+## Verified against official docs
+
+P2Pool: every option used (`--wallet`, `--host`, `--rpc-port`, `--zmq-port`,
+`--stratum`, `--mini`, `--nano`, `--data-dir`, `--data-api`, `--local-api`,
+`--no-color`), the stats file `<data-api>/local/stratum` and its field names,
+and the release file names. Monero: every node option, `get_info` fields,
+`/stop_daemon`, the five download links and the `hashes.txt` format.
+XMRig: every option used.
+
+## Now tested continuously
+
+`.github/workflows/live.yml` runs on Windows, macOS and Linux on every change
+and once a day. It downloads the real Monero, P2Pool and XMRig releases
+through the app's own code, verifies their checksums, checks that the update
+check agrees with what was installed, checks every option the app passes
+against each program's own `--help`, and starts the real XMRig to confirm the
+app can read its stats. If a publisher renames a file, moves a site or
+changes an option, this fails the same day.
+
+Still not covered automatically: running a full node sync and P2Pool against
+mainnet (too large for CI), and the Windows tray / macOS menu bar user
+interface. These are part of the CCS proposal's Milestone 1.
