@@ -43,6 +43,16 @@ computers** at it, with one dashboard to start, stop and watch every machine.
 Workers on other networks should connect through a VPN such as Tailscale or
 WireGuard. Don't forward these ports on your router.
 
+### Tray and menu bar
+
+- **Windows:** Averion P2Pool runs in the notification area (system tray), with no
+  console window. Right-click the icon for status, the dashboard, start/stop or
+  pause/resume, and quit. Left-click opens the dashboard.
+- **macOS:** *Averion P2Pool Worker.app* lives in the menu bar and shows the
+  hashrate while mining, with Pause/Resume, Start at login and Quit. It is
+  ad-hoc signed but not notarized yet, so the first time, right-click it and
+  choose **Open**.
+
 ### Command line
 
 ```
@@ -90,8 +100,8 @@ including the Windows installer (`installer/averion-p2pool.iss`, Inno Setup).
 
 ## Roadmap
 
-- **Milestone 1:** host app, dashboard, fleet check-ins, Windows installer *(in progress)*
-- **Milestone 2:** Windows tray icon and macOS menu bar worker apps
+- **Milestone 1:** host app, dashboard, fleet check-ins, pairing, fleet rules, Windows installer *(done, needs real-hardware testing)*
+- **Milestone 2:** Windows tray icon and macOS menu bar worker app *(in progress)*
 - **Milestone 3:** docs, testing on real hardware, 1.0 release
 
 ## License

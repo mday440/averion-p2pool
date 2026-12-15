@@ -17,11 +17,13 @@ import (
 	"os/signal"
 	"runtime"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/mday440/averion-p2pool/internal/config"
 	"github.com/mday440/averion-p2pool/internal/host"
+	"github.com/mday440/averion-p2pool/internal/tray"
 	"github.com/mday440/averion-p2pool/internal/worker"
 )
 
@@ -53,9 +55,8 @@ func main() {
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
-		if runtime.GOOS == "windows" {
-			fmt.Fprintln(os.Stderr, "Press Enter to close.")
-			fmt.Scanln()
+		if tray.Supported {
+			tray.Alert("Averion P2Pool", err.Error())
 		}
 		os.Exit(1)
 	}
@@ -106,10 +107,87 @@ func runHost(noBrowser, autostart bool) error {
 			fmt.Println("autostart:", err)
 		}
 	}
+	if tray.Supported {
+		return runHostTray(h, url)
+	}
 	waitForSignal()
 	fmt.Println("Stopping…")
 	h.Stop()
 	return nil
+}
+
+// hostSummary is refreshed in the background so the tray never waits on the
+// node or miners.
+type hostSummary struct {
+	phase    string
+	fleet    float64
+	machines int
+}
+
+func runHostTray(h *host.Host, url string) error {
+	var mu sync.Mutex
+	sum := hostSummary{phase: "idle"}
+	go func() {
+		for {
+			st := h.State(0)
+			n := 0
+			for _, w := range st.Workers {
+				if time.Since(w.LastSeen) < 90*time.Second {
+					n++
+				}
+			}
+			mu.Lock()
+			sum = hostSummary{st.Phase, st.Fleet, n}
+			mu.Unlock()
+			time.Sleep(5 * time.Second)
+		}
+	}()
+	get := func() hostSummary { mu.Lock(); defer mu.Unlock(); return sum }
+	status := func(s hostSummary) string {
+		switch s.phase {
+		case "running":
+			return fmt.Sprintf("Mining · %s · %d other machine(s)", formatHashrate(s.fleet), s.machines)
+		case "installing":
+			return "Starting…"
+		case "error":
+			return "Error: open the dashboard"
+		}
+		return "Stopped"
+	}
+	return tray.Run(tray.Menu{
+		Tooltip: func() string { return "Averion P2Pool host: " + status(get()) },
+		OnOpen:  func() { openBrowser(url) },
+		Items: func() []tray.Item {
+			s := get()
+			items := []tray.Item{
+				{Label: status(s), Disabled: true},
+				{Label: "-"},
+				{Label: "Open dashboard", OnClick: func() { openBrowser(url) }},
+			}
+			if s.phase == "running" || s.phase == "installing" {
+				items = append(items, tray.Item{Label: "Stop mining", OnClick: h.Stop})
+			} else {
+				items = append(items, tray.Item{Label: "Start mining", OnClick: func() {
+					if err := h.Start(); err != nil {
+						openBrowser(url) // settings incomplete: show the dashboard
+					}
+				}})
+			}
+			return items
+		},
+		QuitText: "Stop mining and quit",
+		OnQuit:   h.Stop,
+	})
+}
+
+func formatHashrate(h float64) string {
+	switch {
+	case h >= 1e6:
+		return fmt.Sprintf("%.2f MH/s", h/1e6)
+	case h >= 1e3:
+		return fmt.Sprintf("%.2f kH/s", h/1e3)
+	}
+	return fmt.Sprintf("%.0f H/s", h)
 }
 
 func runWorker(noBrowser bool) error {
@@ -139,11 +217,51 @@ func runWorker(noBrowser bool) error {
 	if !noBrowser && worker.Validate(store.Get().Worker) != nil {
 		openBrowser(url) // first run: show the setup page
 	}
+	if tray.Supported {
+		err := tray.Run(tray.Menu{
+			Tooltip: func() string { return "Averion P2Pool worker: " + workerStatus(a.Status()) },
+			OnOpen:  func() { openBrowser(url) },
+			Items: func() []tray.Item {
+				st := a.Status()
+				items := []tray.Item{
+					{Label: workerStatus(st), Disabled: true},
+					{Label: "-"},
+					{Label: "Open worker page", OnClick: func() { openBrowser(url) }},
+				}
+				if st.Paused {
+					items = append(items, tray.Item{Label: "Resume mining", OnClick: func() { a.SetPaused(false) }})
+				} else {
+					items = append(items, tray.Item{Label: "Pause on this computer", OnClick: func() { a.SetPaused(true) }})
+				}
+				return items
+			},
+			QuitText: "Stop mining and quit",
+			OnQuit: func() {
+				close(stop)
+				<-done
+			},
+		})
+		return err
+	}
 	waitForSignal()
 	fmt.Println("Stopping…")
 	close(stop)
 	<-done
 	return nil
+}
+
+func workerStatus(s worker.Status) string {
+	switch {
+	case !s.Paired:
+		return "Not paired: open the worker page"
+	case s.Mining:
+		return "Mining · " + formatHashrate(s.Stats.Hashrate)
+	case s.Paused:
+		return "Paused on this computer"
+	case s.Waiting != "":
+		return "Waiting: " + s.Waiting
+	}
+	return "Waiting for the host"
 }
 
 func serve(ln net.Listener, h http.Handler) {

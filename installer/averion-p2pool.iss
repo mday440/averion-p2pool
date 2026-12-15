@@ -23,7 +23,8 @@ WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
-UninstallDisplayIcon={app}\averion-p2pool.exe
+UninstallDisplayIcon={app}\averion-p2pool.ico
+SetupIconFile=..\assets\icon.ico
 
 [Types]
 Name: "host";   Description: "Host: this computer runs the node and P2Pool (one per fleet)"
@@ -39,15 +40,16 @@ Name: "startup";  Description: "Start when I sign in to Windows"
 
 [Files]
 Source: "..\dist\windows-amd64\averion-p2pool.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\assets\icon.ico"; DestDir: "{app}"; DestName: "averion-p2pool.ico"
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; DestName: "THIRD_PARTY_NOTICES.txt"
 
 [Icons]
-Name: "{group}\Averion P2Pool Host";   Filename: "{app}\averion-p2pool.exe"; Parameters: "host"
-Name: "{group}\Averion P2Pool Worker"; Filename: "{app}\averion-p2pool.exe"; Parameters: "worker"
+Name: "{group}\Averion P2Pool Host";   Filename: "{app}\averion-p2pool.exe"; IconFilename: "{app}\averion-p2pool.ico"; Parameters: "host"
+Name: "{group}\Averion P2Pool Worker"; Filename: "{app}\averion-p2pool.exe"; IconFilename: "{app}\averion-p2pool.ico"; Parameters: "worker"
 Name: "{group}\Uninstall Averion P2Pool"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Averion P2Pool"; Filename: "{app}\averion-p2pool.exe"; Parameters: "{code:ModeArg}"
-Name: "{userstartup}\Averion P2Pool"; Filename: "{app}\averion-p2pool.exe"; Parameters: "{code:ModeArg} --autostart --no-browser"; Flags: runminimized; Tasks: startup
+Name: "{autodesktop}\Averion P2Pool"; Filename: "{app}\averion-p2pool.exe"; IconFilename: "{app}\averion-p2pool.ico"; Parameters: "{code:ModeArg}"
+Name: "{userstartup}\Averion P2Pool"; Filename: "{app}\averion-p2pool.exe"; IconFilename: "{app}\averion-p2pool.ico"; Parameters: "{code:ModeArg} --autostart --no-browser"; Flags: runminimized; Tasks: startup
 
 [Run]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Averion P2Pool fleet"" dir=in action=allow protocol=TCP localport=18991 profile=private"; Flags: runhidden; Tasks: firewall
