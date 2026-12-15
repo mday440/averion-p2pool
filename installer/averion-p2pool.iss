@@ -47,7 +47,7 @@ Name: "{group}\Averion P2Pool Host";   Filename: "{app}\averion-p2pool.exe"; Par
 Name: "{group}\Averion P2Pool Worker"; Filename: "{app}\averion-p2pool.exe"; Parameters: "worker"
 Name: "{group}\Uninstall Averion P2Pool"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Averion P2Pool"; Filename: "{app}\averion-p2pool.exe"; Parameters: "{code:ModeArg}"
-Name: "{userstartup}\Averion P2Pool"; Filename: "{app}\averion-p2pool.exe"; Parameters: "{code:ModeArg} --autostart --no-browser"; WindowStartupState: minimized; Tasks: startup
+Name: "{userstartup}\Averion P2Pool"; Filename: "{app}\averion-p2pool.exe"; Parameters: "{code:ModeArg} --autostart --no-browser"; ShowCommand: minimized; Tasks: startup
 
 [Run]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Averion P2Pool fleet"" dir=in action=allow protocol=TCP localport=18991 profile=private"; Flags: runhidden; Tasks: firewall
