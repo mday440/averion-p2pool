@@ -86,9 +86,13 @@ their checksums) and restarts mining. Workers keep XMRig up to date daily.
 
 ## Antivirus and code signing
 
-Windows Defender and other antivirus tools often flag XMRig as a "potentially
-unwanted application" because malware sometimes bundles it. If XMRig is
-quarantined, add an exclusion for the Averion P2Pool tools folder.
+Windows Defender and other antivirus tools flag every copy of XMRig (often as
+"Trojan:Win32/CoinMiner") because malware bundles it to mine on other people's
+computers. Averion P2Pool only installs the official release after checking it
+against XMRig's published checksum, and tells you when an antivirus removes it.
+To allow it: **Windows Security > Virus & threat protection > Protection
+history**, select the item, then **Actions > Allow on device**, and start
+mining again. Only do this for a miner you chose to install.
 
 Release builds are not code-signed yet. Windows **Smart App Control** blocks
 unsigned programs, so it will block Averion P2Pool until signing is in place.

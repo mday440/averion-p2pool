@@ -64,6 +64,7 @@ type Agent struct {
 	installing  bool
 	soon        chan struct{} // report to the host now (state changed)
 	updateXMRig bool          // a newer XMRig release was found
+	avUntil     time.Time     // after an antivirus removal, don't retry before this
 	lastUpdate  time.Time
 }
 
@@ -190,7 +191,10 @@ func (a *Agent) tick() {
 	default:
 		a.mu.Lock()
 		a.hostOK, a.hostMine, a.hostMsg = true, r.Mine, r.Message
-		a.stratumPort, a.policy, a.lastErr = r.StratumPort, r.Rules, ""
+		a.stratumPort, a.policy = r.StratumPort, r.Rules
+		if time.Now().After(a.avUntil) {
+			a.lastErr = ""
+		}
 		a.mu.Unlock()
 	}
 	a.apply()
@@ -234,6 +238,20 @@ func (a *Agent) apply() {
 	a.mu.Unlock()
 
 	running := a.miner.Wanted()
+	if tools := filepath.Join(a.dir, "tools"); running && fetch.Removed(tools, fetch.XMRig) {
+		a.miner.Stop() // it can't restart without its program file
+		a.mu.Lock()
+		a.lastErr, a.target = fetch.AntivirusError(tools, fetch.XMRig).Error(), ""
+		a.avUntil = time.Now().Add(antivirusRetry)
+		a.mu.Unlock()
+		return
+	}
+	a.mu.Lock()
+	avWait := time.Now().Before(a.avUntil)
+	a.mu.Unlock()
+	if avWait && !running {
+		return // don't download again and again while an antivirus keeps removing it
+	}
 	switch {
 	case !want && running:
 		a.miner.Stop()
@@ -280,6 +298,9 @@ func (a *Agent) startMiner(target string, threads int, c config.Worker) {
 	if err != nil {
 		a.mu.Lock()
 		a.lastErr = err.Error()
+		if errors.Is(err, fetch.ErrAntivirus) {
+			a.avUntil = time.Now().Add(antivirusRetry)
+		}
 		a.mu.Unlock()
 		return
 	}
@@ -319,10 +340,17 @@ func (a *Agent) maybeCheckUpdate() {
 	}()
 }
 
+// antivirusRetry is how long a worker waits before downloading XMRig again
+// after an antivirus removed it (Resume retries straight away).
+const antivirusRetry = 15 * time.Minute
+
 // SetPaused pauses or resumes mining on this machine only.
 func (a *Agent) SetPaused(p bool) {
 	a.mu.Lock()
 	a.localPause = p
+	if !p {
+		a.avUntil = time.Time{} // Resume: the user may have allowed it; try now
+	}
 	a.mu.Unlock()
 	a.apply()
 }

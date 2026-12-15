@@ -130,6 +130,7 @@ async function refresh() {
   $('pauseBtn').textContent = paused ? 'Resume mining' : 'Pause on this computer';
   let state, dot, detail = '';
   if (!s.paired) { state = 'Not paired'; dot = 'off'; detail = 'Pair with your host below'; }
+  else if (s.error && s.error.includes('antivirus')) { state = 'Blocked by antivirus'; dot = 'off'; detail = s.error + '. After allowing it, click Pause and then Resume mining to try again.'; }
   else if (s.error) { state = 'Needs attention'; dot = 'off'; detail = s.error; }
   else if (!s.host_ok) { state = 'Not connected'; dot = 'off'; detail = s.waiting || "Can't reach the host"; }
   else if (s.mining) { state = 'Mining'; dot = 'on'; detail = `Into ${s.host} · shares ${s.stats.shares_good}/${s.stats.shares_total}`; }

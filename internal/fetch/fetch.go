@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -80,7 +81,38 @@ func Ensure(dir string, t Tool, logf func(string, ...any)) (string, error) {
 	if p := Find(dir, t); p != "" {
 		return p, nil
 	}
+	if Installed(dir, t) != "" {
+		// It was installed and its program file has since vanished: an
+		// antivirus removed it. Say so instead of silently re-downloading.
+		// The next attempt downloads it again, in case the user added an
+		// exclusion rather than restoring the file.
+		folder := filepath.Join(dir, string(t))
+		os.RemoveAll(folder)
+		return "", antivirusError(t, folder)
+	}
 	return Install(dir, t, logf)
+}
+
+// Removed reports whether t was installed under dir but its program file
+// has since disappeared (an antivirus removed it).
+func Removed(dir string, t Tool) bool {
+	return Installed(dir, t) != "" && Find(dir, t) == ""
+}
+
+// AntivirusError explains to the user that t was removed by an antivirus.
+func AntivirusError(dir string, t Tool) error {
+	return antivirusError(t, filepath.Join(dir, string(t)))
+}
+
+// ErrAntivirus marks errors where an antivirus removed a downloaded program.
+var ErrAntivirus = errors.New("removed by antivirus")
+
+func antivirusError(t Tool, folder string) error {
+	return fmt.Errorf("%w: your antivirus (for example Windows Security) removed %s. "+
+		"Antivirus programs flag every copy of XMRig and often P2Pool and Monero, because malware bundles them; "+
+		"this copy matched its publisher's official checksum. To mine, open Windows Security > Virus & threat protection > "+
+		"Protection history, select this item and choose Actions > Allow on device (or add an exclusion for %s), then start again",
+		ErrAntivirus, ExeName(t), folder)
 }
 
 // Install downloads the latest official release of t, verifies it, and
@@ -148,6 +180,14 @@ func Install(dir string, t Tool, logf func(string, ...any)) (string, error) {
 	}
 	os.RemoveAll(old)
 	p := Find(dir, t)
+	if runtime.GOOS == "windows" && p != "" {
+		// Antivirus scanners usually act within a few seconds of a new file.
+		time.Sleep(AntivirusWait)
+		p = Find(dir, t)
+	}
+	if p == "" {
+		return "", antivirusError(t, dest)
+	}
 	if runtime.GOOS != "windows" {
 		_ = os.Chmod(p, 0o755)
 	}
@@ -211,6 +251,10 @@ func urls(t Tool) (url, sumsURL, sumsText string, err error) {
 	}
 	return "", "", "", fmt.Errorf("unknown tool %q", t)
 }
+
+// AntivirusWait is how long to wait after unpacking before checking that an
+// antivirus hasn't removed the program (Windows only).
+var AntivirusWait = 3 * time.Second
 
 // Limits that keep a broken or hostile download from filling the disk.
 var (

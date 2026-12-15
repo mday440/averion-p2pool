@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -224,5 +225,20 @@ func TestXMRigWindowsAssetName(t *testing.T) {
 	re := regexp.MustCompile(`-windows-x64\.zip$`)
 	if !re.MatchString("xmrig-6.26.0-windows-x64.zip") || re.MatchString("xmrig-6.26.0-windows-gcc-x64.zip") {
 		t.Fatal("pattern doesn't match XMRig's current Windows file name")
+	}
+}
+
+func TestAntivirusRemovalIsExplained(t *testing.T) {
+	dir := t.TempDir()
+	folder := filepath.Join(dir, string(XMRig))
+	os.MkdirAll(folder, 0o755)
+	// Installed earlier (release marker present), but the program file is gone.
+	os.WriteFile(filepath.Join(folder, releaseFile), []byte("xmrig-6.27.0-windows-x64.zip"), 0o644)
+	_, err := Ensure(dir, XMRig, func(string, ...any) {})
+	if !errors.Is(err, ErrAntivirus) || !strings.Contains(err.Error(), "Allow on device") {
+		t.Fatalf("got %v", err)
+	}
+	if _, statErr := os.Stat(folder); !os.IsNotExist(statErr) {
+		t.Fatal("the broken install should be cleared so the next start downloads again")
 	}
 }

@@ -568,6 +568,17 @@ func (h *Host) State(logLines int) State {
 	}
 	h.mu.Lock()
 	s.Phase, s.Error = h.phase, h.phaseErr
+	if s.Error == "" && running {
+		// An antivirus can remove a program after it started; it then can't
+		// restart. Explain instead of leaving it failing quietly.
+		tools := filepath.Join(h.dir, "tools")
+		for _, t := range []fetch.Tool{fetch.XMRig, fetch.P2Pool, fetch.Monerod} {
+			if fetch.Removed(tools, t) {
+				s.Error = fetch.AntivirusError(tools, t).Error()
+				break
+			}
+		}
+	}
 	s.Updates = append([]ToolUpdate{}, h.updates...)
 	s.Events = append([]string{}, h.events...)
 	for _, w := range h.workers {

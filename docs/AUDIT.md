@@ -85,6 +85,7 @@ machines (GitHub Actions).
 | 32 | The Windows build of monerod doesn't support `--non-interactive` and refuses to start with it, so the node could never run on Windows | Live test on Windows | Only passed on Linux and macOS |
 | 33 | Some projects publish checksums in the release notes instead of a file | XMRig's release page | Checksums read from the release notes when there's no checksum file (still from the publisher, over HTTPS) |
 | 34 | P2Pool's data folder relied on the working directory | P2Pool option docs | `--data-dir` passed explicitly |
+| 35 | When Windows Defender quarantined XMRig (it flags every copy), the app retried silently, and workers would re-download it in a loop | Real use on Windows | Removal detected at install and while running; a plain explanation with the exact steps is shown; workers wait 15 minutes before retrying (Resume retries now) (test) |
 
 ## Verified against official docs
 
