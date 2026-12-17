@@ -4,6 +4,7 @@ package proc
 
 import (
 	"bufio"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -26,6 +27,10 @@ type Proc struct {
 	Name string
 	// StopTimeout is how long Stop waits before killing (default 15s).
 	StopTimeout time.Duration
+	// GiveUpAfter, if set, stops restarting after this many exits in a row
+	// that each came within 30 seconds of starting (for example when an
+	// antivirus kills the program every time). GaveUp then reports true.
+	GiveUpAfter int
 	// KeepStdinOpen gives the program an input that stays open but never
 	// sends anything. monerod on Windows reads typed commands and exits as
 	// soon as its input ends, and has no option to turn that off.
@@ -43,6 +48,8 @@ type Proc struct {
 	started  time.Time
 	done     chan struct{}
 	gen      int
+	quick    int  // exits in a row within 30 s of starting
+	gaveUp   bool // stopped retrying after GiveUpAfter quick exits
 }
 
 const maxLines = 300
@@ -60,7 +67,7 @@ func (p *Proc) Start(path string, args []string, dir string) {
 	p.path, p.args, p.dir = path, args, dir
 	already := p.want
 	p.want = true
-	p.restarts = 0
+	p.restarts, p.quick, p.gaveUp = 0, 0, false
 	if !already {
 		p.gen++
 	}
@@ -177,6 +184,17 @@ func (p *Proc) loop(gen int) {
 			if err != nil {
 				msg = err.Error()
 			}
+			if time.Since(p.started) < 30*time.Second {
+				p.quick++
+			} else {
+				p.quick = 0
+			}
+			if p.GiveUpAfter > 0 && p.quick >= p.GiveUpAfter {
+				p.addLocked(fmt.Sprintf("[averion] %s %s; it stopped right after starting %d times in a row, so not retrying", p.Name, msg, p.quick))
+				p.state, p.want, p.gaveUp = Crashed, false, true
+				p.mu.Unlock()
+				return
+			}
 			p.addLocked("[averion] " + p.Name + " " + msg + "; restarting")
 			p.state = Crashed
 			if time.Since(p.started) > 5*time.Minute {
@@ -241,6 +259,13 @@ func (p *Proc) Status(withLog int) Status {
 }
 
 // LastOutput returns the program's most recent output line (not Averion's own notes).
+// GaveUp reports whether the program was stopped after repeated quick exits.
+func (p *Proc) GaveUp() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.gaveUp
+}
+
 func (p *Proc) LastOutput() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()

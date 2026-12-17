@@ -132,3 +132,25 @@ func TestKeepStdinOpen(t *testing.T) {
 		}
 	}
 }
+
+// A program that's killed right after every start (as an antivirus does)
+// must not be restarted forever.
+func TestGiveUpAfterQuickExits(t *testing.T) {
+	p := New("killed")
+	p.GiveUpAfter = 3
+	p.Start("/bin/sh", []string{"-c", "exit 1"}, "")
+	waitFor(t, "supervisor to give up", p.GaveUp)
+	if p.Wanted() {
+		t.Fatal("still marked as wanted after giving up")
+	}
+	if !strings.Contains(strings.Join(p.Status(10).Log, "\n"), "not retrying") {
+		t.Fatal("no explanation in the log")
+	}
+	// Starting again (the user clicks Start) resets it.
+	p.Start("/bin/sh", []string{"-c", "sleep 30"}, "")
+	time.Sleep(300 * time.Millisecond)
+	if p.GaveUp() || !p.Wanted() {
+		t.Fatal("Start didn't reset the give-up state")
+	}
+	p.Stop()
+}

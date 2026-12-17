@@ -396,7 +396,7 @@ function render(s) {
   $('updateBox').classList.toggle('hidden', ups.length === 0);
   $('updateText').textContent = ups.map(u => `${u.tool} ${u.installed} → ${u.latest}`).join(' · ');
   $('errorText').textContent = s.error || '';
-  $('avHelp').classList.toggle('hidden', !(s.os === 'windows' && (s.error || '').includes('antivirus')));
+  $('avHelp').classList.toggle('hidden', !(s.os === 'windows' && /antivirus|Windows Security/.test(s.error || '')));
   $('fleetHr').textContent = hr(s.fleet_hashrate);
 
   const svc = Object.fromEntries(s.services.map(x => [x.name, x]));

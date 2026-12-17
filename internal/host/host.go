@@ -178,6 +178,7 @@ func New(store *config.Store) (*Host, error) {
 	h.node.KeepStdinOpen = true
 	h.pool.StopTimeout = 5 * time.Second
 	h.miner.StopTimeout = 5 * time.Second
+	h.miner.GiveUpAfter = 5
 	return h, nil
 }
 
@@ -335,12 +336,41 @@ func (h *Host) start(c config.Host) error {
 
 	if c.MineOnHost {
 		name, _ := os.Hostname()
-		h.miner.Start(paths[fetch.XMRig],
-			xmrig.Args("127.0.0.1:"+strconv.Itoa(c.StratumPort), name+"-host", c.HostThreads, c.DashboardPort+10, h.minerTok),
-			filepath.Dir(paths[fetch.XMRig]))
+		args := xmrig.Args("127.0.0.1:"+strconv.Itoa(c.StratumPort), name+"-host", c.HostThreads, c.DashboardPort+10, h.minerTok)
+		go h.startMinerWhenReady(paths[fetch.XMRig], args, c.StratumPort)
 	}
 	h.logf("services started (sidechain: %s, node: %s)", c.Sidechain, c.NodeMode)
 	return nil
+}
+
+// poolReady reports whether P2Pool is accepting miners, which it only does
+// once the node has finished syncing.
+func poolReady(stratumPort int) bool {
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(stratumPort), time.Second)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
+}
+
+// startMinerWhenReady waits for P2Pool before starting XMRig, instead of
+// starting it during the sync (hours with nothing to mine, while antivirus
+// tools react to a miner being run over and over).
+func (h *Host) startMinerWhenReady(path string, args []string, stratumPort int) {
+	logged := false
+	for h.stillWanted() {
+		if poolReady(stratumPort) {
+			h.miner.Start(path, args, filepath.Dir(path))
+			h.logf("P2Pool is ready; started mining on this computer")
+			return
+		}
+		if !logged {
+			h.logf("waiting for the node to finish syncing before mining")
+			logged = true
+		}
+		time.Sleep(15 * time.Second)
+	}
 }
 
 // MonerodArgs is the node's command line.
@@ -526,6 +556,8 @@ func (h *Host) checkin(addr string, req checkinReq) checkinResp {
 	switch {
 	case !h.running || h.phase != "running":
 		resp.Message = "host is not mining yet"
+	case !poolReady(c.StratumPort):
+		resp.Message = "the host's Monero node is still syncing"
 	case w.Paused:
 		resp.Message = "paused from the host dashboard"
 	default:
@@ -570,6 +602,11 @@ func (h *Host) State(logLines int) State {
 	}
 	h.mu.Lock()
 	s.Phase, s.Error = h.phase, h.phaseErr
+	if s.Error == "" && running && h.miner.GaveUp() {
+		s.Error = "XMRig stopped right after starting 5 times in a row, so Averion stopped retrying. " +
+			"On Windows this almost always means Windows Security is stopping it (alerts named CoinMiner or HashvaultMiner). " +
+			"If you chose to mine, allow it (see the steps below), then click Stop and Start mining. Its last message: " + h.miner.LastOutput()
+	}
 	if s.Error == "" && running {
 		// A program that keeps stopping means mining isn't really happening;
 		// say so rather than showing "Mining".
