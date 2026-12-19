@@ -235,7 +235,7 @@ func TestAntivirusRemovalIsExplained(t *testing.T) {
 	// Installed earlier (release marker present), but the program file is gone.
 	os.WriteFile(filepath.Join(folder, releaseFile), []byte("xmrig-6.27.0-windows-x64.zip"), 0o644)
 	_, err := Ensure(dir, XMRig, func(string, ...any) {})
-	if !errors.Is(err, ErrAntivirus) || !strings.Contains(err.Error(), "Allow on device") {
+	if !errors.Is(err, ErrAntivirus) || !strings.Contains(err.Error(), "Add an exclusion") {
 		t.Fatalf("got %v", err)
 	}
 	if _, statErr := os.Stat(folder); !os.IsNotExist(statErr) {

@@ -111,7 +111,7 @@ func antivirusError(t Tool, folder string) error {
 	return fmt.Errorf("%w: your antivirus (for example Windows Security) removed %s. "+
 		"Antivirus programs flag every copy of XMRig and often P2Pool and Monero, because malware bundles them; "+
 		"this copy matched its publisher's official checksum. To mine, open Windows Security > Virus & threat protection > "+
-		"Protection history, select this item and choose Actions > Allow on device (or add an exclusion for %s), then start again",
+		"Manage settings > Exclusions > Add an exclusion > Folder and choose %s (or, in Protection history, choose Actions > Allow on device if it offers it), then start again",
 		ErrAntivirus, ExeName(t), folder)
 }
 

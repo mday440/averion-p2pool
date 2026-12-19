@@ -63,6 +63,10 @@ Name: "{autodesktop}\Averion P2Pool"; Filename: "{app}\averion-p2pool.exe"; Icon
 Name: "{userstartup}\Averion P2Pool"; Filename: "{app}\averion-p2pool.exe"; IconFilename: "{app}\averion-p2pool.ico"; Parameters: "{code:ModeArg} --autostart --no-browser"; Flags: runminimized; Tasks: startup
 
 [Run]
+; Remove any rules from an earlier install first, so reinstalling doesn't add duplicates.
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Averion P2Pool fleet"""; Flags: runhidden; Tasks: firewall
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Averion P2Pool stratum"""; Flags: runhidden; Tasks: firewall
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Averion P2Pool discovery"""; Flags: runhidden; Tasks: firewall
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Averion P2Pool fleet"" dir=in action=allow protocol=TCP localport=18991 profile=private"; Flags: runhidden; Tasks: firewall
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Averion P2Pool stratum"" dir=in action=allow protocol=TCP localport=3333 profile=private"; Flags: runhidden; Tasks: firewall
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Averion P2Pool discovery"" dir=in action=allow protocol=UDP localport=18994 profile=private"; Flags: runhidden; Tasks: firewall

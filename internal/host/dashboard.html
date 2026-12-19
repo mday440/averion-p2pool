@@ -95,7 +95,7 @@
     <div id="errorText"></div>
     <div id="avHelp" class="hidden" style="margin-top:12px">
       <button class="primary" id="openSecurity">Open Windows Security</button>
-      <span class="muted" style="font-size:12px;margin-left:8px">Then: Protection history → select the item → Actions → Allow on device. Then click Stop and Start mining.</span>
+      <span class="muted" style="font-size:12px;margin-left:8px">Then: Virus &amp; threat protection → Manage settings → Exclusions → Add an exclusion → Folder, and choose the <code>tools\xmrig</code> folder inside <code>%LOCALAPPDATA%\AverionP2Pool</code>. Then click Stop and Start mining.</span>
     </div>
   </section>
 
@@ -148,6 +148,31 @@
     <p class="muted" style="font-size:12px;margin:14px 0 0">
       Payouts go from P2Pool straight to your wallet when the pool finds a Monero block.
       This app never holds your coins and takes no fee.
+    </p>
+  </section>
+
+  <section>
+    <h2>Earnings</h2>
+    <div class="stats">
+      <div class="stat"><small>Paid to your wallet</small><b id="earnTotal">—</b><small id="earnCount"></small></div>
+      <div class="stat"><small>Last 24 hours</small><b id="earn24">—</b><small id="earnLast"></small></div>
+      <div class="stat"><small>Your share of the next P2Pool block</small><b id="earnNext">—</b><small id="earnShare"></small></div>
+      <div class="stat"><small>Estimated per day</small><b id="earnDay">—</b><small id="earnPool"></small></div>
+    </div>
+    <details style="margin-top:12px" id="earnRecentBox" class="hidden">
+      <summary class="muted">Recent payouts</summary>
+      <table style="margin-top:8px">
+        <thead><tr><th>When</th><th>Monero block</th><th class="num">Amount</th></tr></thead>
+        <tbody id="earnRecent"></tbody>
+      </table>
+    </details>
+    <p class="muted" style="font-size:12px;margin:12px 0 0">
+      P2Pool has no pending balance and no minimum payout. Whenever the pool finds a Monero block, everyone with shares
+      in the PPLNS window is paid straight to their wallet in that block; the coins unlock in your wallet after 60 blocks (about 2 hours).
+      "Your share of the next block" is what you'd get if P2Pool found one right now; it is 0 until one of your machines finds a P2Pool share.
+      Counted from P2Pool on this computer; your wallet is the final record.
+      To double-check, open <a id="observerLink" style="color:var(--muted)" target="_blank" rel="noopener noreferrer" href="https://mini.p2pool.observer/">p2pool.observer</a>
+      and search for your wallet address (a public site run by someone else, so searching shares your address with it).
     </p>
   </section>
 
@@ -422,6 +447,8 @@ function render(s) {
   $('hostCpu').textContent = rig ? `${rig.cpu} (${rig.threads} threads)` : '—';
   $('hostShares').textContent = rig ? `${rig.shares_good} / ${rig.shares_total}` : '—';
 
+  renderEarnings(s);
+
   const ws = s.workers || [];
   $('noWorkers').classList.toggle('hidden', ws.length > 0);
   if (editing && document.activeElement && document.activeElement.closest('tr.editor')) { renderLog(); return; }
@@ -451,6 +478,38 @@ function render(s) {
     return row;
   }).join('');
   renderLog();
+}
+
+function xmr(atomic) {
+  const v = (atomic || 0) / 1e12;
+  if (v === 0) return '0 XMR';
+  return (v < 0.01 ? v.toFixed(8) : v.toFixed(6)) + ' XMR';
+}
+function dur(sec) {
+  if (sec < 3600) return Math.round(sec / 60) + ' min';
+  if (sec < 172800) return (sec / 3600).toFixed(1) + ' h';
+  return (sec / 86400).toFixed(1) + ' days';
+}
+function renderEarnings(s) {
+  const e = s.earnings || {};
+  const running = s.phase === 'running';
+  $('earnTotal').textContent = e.wallet ? xmr(e.total_atomic) : '—';
+  $('earnCount').textContent = e.payouts ? `${e.payouts} payout${e.payouts === 1 ? '' : 's'}` : 'No payouts yet';
+  $('earn24').textContent = e.wallet ? xmr(e.last_24h_atomic) : '—';
+  $('earnLast').textContent = e.last ? `Last: ${xmr(e.last.atomic)}, ${ago(e.last.time)}` : '';
+  $('earnNext').textContent = running && e.reward_atomic ? '≈ ' + xmr(e.next_block_atomic) : '—';
+  $('earnShare').textContent = running && e.reward_atomic ? `${(+e.share_percent).toFixed(4)}% of the ${xmr(e.reward_atomic)} block reward` : '';
+  $('earnDay').textContent = running && e.per_day_atomic ? '≈ ' + xmr(e.per_day_atomic) : '—';
+  const bits = [];
+  if (running && e.pool_block_every_s) bits.push(`P2Pool finds a block about every ${dur(e.pool_block_every_s)}`);
+  if (running && e.pool_last_block_time) bits.push(`last ${ago(e.pool_last_block_time * 1000)}`);
+  $('earnPool').textContent = bits.join(', ');
+  const rec = e.recent || [];
+  $('earnRecentBox').classList.toggle('hidden', rec.length === 0);
+  $('earnRecent').innerHTML = rec.map(p => `<tr><td>${esc(new Date(p.time).toLocaleString())}</td><td>${p.height}</td><td class="num">${xmr(p.atomic)}</td></tr>`).join('');
+  const host = { mini: 'mini.p2pool.observer', nano: 'nano.p2pool.observer' }[s.settings.sidechain] || 'p2pool.observer';
+  $('observerLink').href = `https://${host}/`;
+  $('observerLink').textContent = host;
 }
 
 async function loadFleet() {

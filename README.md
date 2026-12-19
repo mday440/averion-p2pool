@@ -7,6 +7,7 @@ computers** at it, with one dashboard to start, stop and watch every machine.
 - **Decentralized:** mines on [P2Pool](https://github.com/SChernykh/p2pool) instead of a centralized pool.
 - **Verified downloads:** fetches the official Monero, P2Pool and XMRig releases and checks each against its publisher's SHA-256 checksum before running it.
 - **Easy pairing:** workers find the host on your home network and join with a short code like `AV-7K3Q-M9TX`.
+- **Earnings at a glance:** what P2Pool has paid to your wallet, your share of the next block, and an estimate per day for the whole fleet, read from your own P2Pool (no outside service).
 - **Fleet rules:** set once on the host: only mine during off-peak hours, pause laptops on battery, only mine when nobody is using the computer, limit CPU threads. Override them per machine.
 - **Free and open source:** MIT licensed.
 

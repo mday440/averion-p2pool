@@ -50,6 +50,8 @@ type Host struct {
 	pair pairing
 
 	updates []ToolUpdate // newer official releases found by checkUpdates
+
+	ledger *Ledger // payouts P2Pool reported to the wallet
 }
 
 // ToolUpdate is a newer official release of an installed program.
@@ -179,6 +181,18 @@ func New(store *config.Store) (*Host, error) {
 	h.pool.StopTimeout = 5 * time.Second
 	h.miner.StopTimeout = 5 * time.Second
 	h.miner.GiveUpAfter = 5
+	migrateP2PoolFiles(dir)
+	h.ledger = openLedger(filepath.Join(dir, "payouts.json"))
+	h.pool.OnLine = func(line string) {
+		if !strings.Contains(line, "got a payout of") {
+			return
+		}
+		if p, ok := ParsePayout(line, time.Now().UTC()); ok && h.ledger.Add(p) {
+			h.logf("payout: %s XMR in Monero block %d", xmrString(p.Atomic), p.Height)
+		}
+	}
+	// Count payouts already in P2Pool's log (from before this ledger existed).
+	go h.ledger.ScanLog(filepath.Join(dir, "p2pool", "p2pool.log"))
 	return h, nil
 }
 
@@ -401,7 +415,8 @@ func P2PoolArgs(c config.Host, rpcHost string, rpcPort, zmqPort int, data string
 		"--rpc-port", strconv.Itoa(rpcPort),
 		"--zmq-port", strconv.Itoa(zmqPort),
 		"--stratum", "0.0.0.0:" + strconv.Itoa(c.StratumPort),
-		"--data-dir", data,
+		// P2Pool adds file names straight onto this, so it must end in a separator.
+		"--data-dir", strings.TrimRight(data, `/\`) + string(filepath.Separator),
 		"--data-api", filepath.Join(data, "api"),
 		"--local-api",
 		"--no-color",
@@ -581,6 +596,7 @@ type State struct {
 	Updates  []ToolUpdate    `json:"updates"`
 	Fleet    float64         `json:"fleet_hashrate"`
 	Events   []string        `json:"events"`
+	Earnings Earnings        `json:"earnings"`
 }
 
 func (h *Host) State(logLines int) State {
@@ -642,6 +658,9 @@ func (h *Host) State(logLines int) State {
 	}
 	h.mu.Unlock()
 	sort.Slice(s.Workers, func(i, j int) bool { return s.Workers[i].Name < s.Workers[j].Name })
+	if h.ledger != nil {
+		s.Earnings = earnings(h.ledger, h.dir, c.Wallet, s.Fleet, running, time.Now())
+	}
 	return s
 }
 

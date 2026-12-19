@@ -87,6 +87,8 @@ machines (GitHub Actions).
 | 34 | P2Pool's data folder relied on the working directory | P2Pool option docs | `--data-dir` passed explicitly |
 | 37 | XMRig was started during the node's hours-long sync with nothing to mine, and restarted every time it stopped; Windows Security killed it each time, filling Protection history with alerts | Real use on Windows | The host starts XMRig only once P2Pool accepts miners (and tells workers to wait); after 5 quick stops in a row it stops retrying and explains the antivirus cause (test) |
 | 36 | On Windows, monerod read typed commands and exited as soon as its (empty) input ended, so the node never ran; the dashboard still said "Mining" | Real use on Windows | monerod gets an input that stays open; a program that keeps restarting is shown as an error with its last message (tests, plus a live test that runs the real monerod on all three systems) |
+| 38 | P2Pool adds its file names straight onto `--data-dir`, so without a trailing separator its log, block cache and peer list were written beside its folder as `p2poolp2pool.log` and so on | P2Pool source (`params.m_dataDir + "p2pool.log"`) while adding earnings | Separator added; existing files moved into the folder on start (tests) |
+| 39 | Reinstalling added a second copy of each firewall rule | Real use on Windows | The installer removes its old rules before adding them |
 | 35 | When Windows Defender quarantined XMRig (it flags every copy), the app retried silently, and workers would re-download it in a loop | Real use on Windows | Removal detected at install and while running; a plain explanation with the exact steps is shown; workers wait 15 minutes before retrying (Resume retries now) (test) |
 
 ## Verified against official docs

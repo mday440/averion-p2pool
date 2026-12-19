@@ -35,6 +35,9 @@ type Proc struct {
 	// sends anything. monerod on Windows reads typed commands and exits as
 	// soon as its input ends, and has no option to turn that off.
 	KeepStdinOpen bool
+	// OnLine, if set, is called with each line the program prints (without
+	// color codes). It must not block for long.
+	OnLine func(string)
 
 	mu       sync.Mutex
 	path     string
@@ -216,9 +219,13 @@ func (p *Proc) capture(r io.Reader) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	for sc.Scan() {
+		line := stripANSI(sc.Text())
 		p.mu.Lock()
-		p.addLocked(stripANSI(sc.Text()))
+		p.addLocked(line)
 		p.mu.Unlock()
+		if p.OnLine != nil {
+			p.OnLine(line)
+		}
 	}
 	// A line longer than the buffer stops the scanner. Keep draining so the
 	// program never blocks writing to a full pipe.
