@@ -64,7 +64,7 @@ review by the project, not an independent third-party audit.
 - **Fleet traffic is plain HTTP.** Fine on a home network; use a VPN across the internet.
 - **Anyone on your network can mine into your P2Pool** (stratum port). This only adds hashrate to your wallet.
 - **XMRig's local stats token is on its command line,** so other user accounts on the same computer could read your hashrate.
-- **Untested on real hardware yet (download, options and stats API are now tested daily on all three systems, see below):** the Windows tray, the job-object cleanup, battery/idle detection on Windows and macOS, and the macOS menu bar app. They compile and the logic is tested, but they need a run on real machines (Milestone 1 of the CCS proposal).
+- **Tested by hand, not automatically:** the maintainer has run a Windows host with Windows, Mac and Raspberry Pi workers on the real network (December 2026). Battery and idle detection and the clean-up of child programs after a crash have not been checked separately on real machines.
 
 # Follow-up: outside assumptions, December 15, 2026
 

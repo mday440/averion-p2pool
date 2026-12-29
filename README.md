@@ -11,8 +11,9 @@ computers** at it, with one dashboard to start, stop and watch every machine.
 - **Fleet rules:** set once on the host: only mine during off-peak hours, pause laptops on battery, only mine when nobody is using the computer, limit CPU threads. Override them per machine.
 - **Free and open source:** MIT licensed.
 
-> Status: early development (Milestone 1). Tested end to end with stand-in
-> programs; not yet tested against the real network. Use at your own risk.
+> Status: early release. The maintainer has run it on the real Monero network
+> with a Windows host and Windows, Mac and Raspberry Pi workers, including
+> several computers mining together. Use at your own risk.
 
 ## How it works
 
